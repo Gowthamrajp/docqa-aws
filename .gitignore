@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Lambda package built by scripts/build_lambda.py
+build/
+
+# Local settings and secrets
+.env
+.env.*
+
+# Demo corpora: listed with URLs and hashes in data/SOURCES.md, re-downloaded by scripts/fetch_corpora.py
+data/**/*.pdf

@@ -1,0 +1,19 @@
+[project]
+name = "docqa"
+version = "0.1.0"
+description = "Document Q&A over any PDF set, with citations, on AWS"
+requires-python = ">=3.13"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# Mangum calls asyncio.get_event_loop(), which Python 3.13 warns about; harmless on Lambda.
+filterwarnings = ["ignore:There is no current event loop:DeprecationWarning:mangum.adapter"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+extend-exclude = ["infra", "build"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
