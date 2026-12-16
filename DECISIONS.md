@@ -48,7 +48,267 @@ One entry per decision, added the day it's made: the options, the choice, why, a
 - **Why:** tests run on the same Python version Lambda runs, and the wheels are built for it.
 - **Cost:** an acknowledged cdk-nag finding to revisit when the local Python moves up.
 
-### 6. Region (to decide on day 1)
+### 6. Region: Mumbai (ap-south-1), decided 15 Dec 2026
 
-- Pick one region that has Titan Text Embeddings V2, one small text model, one rerank model and Textract, after
-  checking Bedrock's model-by-region table. Write it here with what you compared.
+- **Options:** Mumbai (ap-south-1), Tokyo (ap-northeast-1), Oregon (us-west-2).
+- **Choice:** Mumbai, set once in `infra/lib/docqa-app.ts`, whatever the terminal's default region is.
+- **Why:** it's the closest to the users, and it has everything this project calls except one thing: Aurora Serverless
+  with the Data API, Textract, Titan Text Embeddings V2, and Claude Haiku 5.5 through the global profile.
+- **Cost:** Bedrock has no rerank model in Mumbai. Build day 13 either calls Amazon Rerank in Tokyo, which sends the text
+  of the retrieved chunks there and adds a trip, or has the chat model do the ranking. Tokyo and Oregon have a rerank model
+  in the region itself.
+
+## Core question answering (written 15 Dec 2026, not deployed yet)
+
+### 7. Answer flow: a LangGraph state graph
+
+- **Options:** a plain Python function with a loop; LangGraph; a LangChain agent that decides its own steps.
+- **Choice:** LangGraph for the flow (`app/answer.py`) and LangChain's Bedrock client for the model call. Search stays
+  plain SQL.
+- **Why:** the flow has real branches (nothing found, not answerable, bad citation, one repair), and the graph names each
+  one, so each can be tested. Later steps (rerank, guardrail check) become nodes. An agent would decide for itself
+  whether to check its citations; here the check always runs.
+- **Cost:** for a flow this small a plain function would also do. The Lambda package grew from about 10 MB to 130 MB
+  unzipped (the limit is 250 MB), half of it numpy and zstandard that this app never calls directly. Loading it adds
+  about 0.8 s to the first question on a laptop, so `/health` doesn't load it.
+
+### 8. Answers arrive as a tool call, and every quote is checked
+
+- **Options:** free text with [1]-style markers; a structured answer that is trusted; a structured answer whose quotes
+  are looked up in the source.
+- **Choice:** the model must call `submit_answer` with a quote for each block it uses. Code looks the quote up in that
+  block (ignoring case, punctuation and line breaks). If it isn't there, the model gets one chance to fix it, then the
+  service refuses.
+- **Why:** a wrong citation is worse than none, because people trust it. This check costs no model call.
+- **Cost:** some answers need a second call. The check proves the quote exists, not that the answer follows from it. That
+  is what faithfulness measures on build day 11.
+
+### 9. Model: Claude Haiku 5.5 on Bedrock, set in config
+
+- **Options:** a small model (Haiku 5.5) or a larger one (Sonnet 5.5, Opus 5.5).
+- **Choice:** Haiku 5.5 through the global inference profile. `CHAT_MODEL_ID` changes it without a code change.
+- **Why:** the model only has to read five short blocks and quote them. Start cheap and move up only if the evaluation
+  says so.
+- **Cost:** the global profile may process a request in another region, which matters if documents must stay in India.
+  It rejects a non-default `temperature`, so repeatability comes from the forced tool call and the quote check. Sonnet
+  and Opus 5.5 don't accept a forced tool call, so for them the code asks with "auto" instead.
+
+### 10. Database: Aurora PostgreSQL with pgvector, through the RDS Data API
+
+- **Options:** Aurora through the Data API; Aurora over a normal connection; OpenSearch Serverless; a hosted vector
+  database.
+- **Choice:** Aurora Serverless v2 and the Data API, behind one small interface (`app/db.py`). Local runs and tests use an
+  ordinary PostgreSQL connection with the same SQL.
+- **Why:** text, vectors and access filters live in one query and one transaction. The Data API is HTTPS, so the Lambda
+  needs no VPC, NAT gateway or connection pool. Aurora can pause when idle.
+- **Cost:** each statement is an HTTP call with a 1 MB result limit. After a pause the first call fails while Aurora wakes
+  up: the code waits up to 15 seconds, then returns 503 with Retry-After.
+
+### 11. Vector index: HNSW with cosine distance and iterative scan
+
+- **Options:** exact search, IVFFlat, HNSW.
+- **Choice:** HNSW, with `hnsw.iterative_scan = strict_order` on every search.
+- **Why:** HNSW needs no training data, so it works from the first document. But it finds the nearest rows first and
+  filters by workspace afterwards. In `tests/test_store.py`, a small workspace next to a large one got 0 of its 5 results
+  from a plain query, and all 5 with iterative scan.
+- **Cost:** slower inserts and more memory than IVFFlat, and it needs pgvector 0.8 (Aurora PostgreSQL 16.8 or newer).
+
+### 12. Two chunking strategies, stored side by side
+
+- **Options:** fixed size with overlap; one chunk per section; both.
+- **Choice:** both, about 500 tokens each (2,000 characters, with 320 of overlap in the fixed one). Each question says which
+  to use, and `fixed` is the baseline. Tables stay whole, and a split table repeats its header row.
+- **Why:** which one retrieves better is a question for the results table, not for an opinion.
+- **Cost:** twice the embedding and storage. Sizes are estimates (4 characters a token) because Titan's tokenizer isn't
+  public; Titan's own count is stored with each chunk.
+
+### 13. PDF reading: PyMuPDF, and not in the API package
+
+- **Options:** PyMuPDF, pypdf, pdfplumber, or Textract for everything.
+- **Choice:** PyMuPDF 1.28. Textract will read only the scanned pages (build day 5).
+- **Why:** it gives text with positions and font sizes, the outline and tables in one library. The API never reads PDFs,
+  so its package leaves the 60 MB out.
+- **Cost:** its licence is AGPL or commercial. That is fine for a public repo; a closed product would need to buy the
+  licence or switch. Version 2 pulls in much more, so 1.28 is pinned.
+
+### 14. Tests run on a real PostgreSQL and no AWS
+
+- **Options:** mock the database; use a test database on AWS; run PostgreSQL with pgvector locally.
+- **Choice:** a throwaway local PostgreSQL for every test run. AWS calls are checked against botocore's own description of
+  each service. Models are scripted.
+- **Why:** real SQL found a bug on the first run that a mock would have hidden (`:sha256` was read as `:sha`).
+- **Cost:** about 17 seconds a run. None of it says how good the answers are; only the evaluation can.
+
+## The AWS side (written 15 Dec 2026, not deployed yet)
+
+### 15. Until sign-in exists, only signed requests can reach what costs money
+
+- **Options:** leave `/ask` open until Cognito arrives on build day 15; a shared key in a header; API Gateway's IAM
+  authorizer.
+- **Choice:** the IAM authorizer on `/ask` and `/health/db`. Only `/health` is open, and it touches nothing that bills.
+- **Why:** every question pays for a model call, and every database check wakes Aurora up, so an open URL is an open wallet.
+  IAM needs no new secret, and API Gateway turns an unsigned request away before the Lambda runs.
+- **Cost:** a browser can't call `/ask` yet. `scripts/ask.py` signs the request with the caller's AWS sign-in.
+
+### 16. Aurora: 17.7, zero to two capacity units, no way in over the network
+
+- **Options:** always-on capacity or scale to zero; the newest version or the long-term support one; RDS's own managed
+  password or a secret made in CDK.
+- **Choice:** version 17.7, 0 to 2 ACU, pausing after 5 idle minutes. RDS makes and rotates the password. The VPC has
+  isolated subnets only, and no security group rule lets anything connect.
+- **Why:** a demo is idle most of the day, and a paused Aurora bills only storage. 17.7 is a long-term support version
+  (until February 2030) with pgvector 0.8. The Data API doesn't go through the VPC, so nothing needs to be opened.
+- **Cost:** the first question after a pause waits about 15 seconds, and after a day idle 30 or more, so a caller can get
+  one 503 first. 2 ACU is also the limit on speed; the evaluation will show whether that matters.
+
+### 17. The Lambda may call two models, one database and one secret
+
+- **Options:** AWS's ready-made policies; a wildcard on Bedrock; exact resources.
+- **Choice:** exact resources, with no wildcard anywhere in the role. A test fails if one appears.
+- **Why:** if the code is tricked or has a bug, this is the most it can do.
+- **Cost:** a model change needs a deploy. The global profile takes three permissions, not one, because the request may run
+  in another region (`infra/lib/bedrock.ts`).
+- **Known gap:** the API logs in as the database's admin user, so a bug in its SQL could change data. It needs a login that
+  can only read. Planned with sign-in, on build day 15.
+
+### 18. Deleting a dev stack deletes everything; prod keeps its data
+
+- **Options:** always keep the data; always delete it; decide by stage.
+- **Choice:** by stage. Dev deletes the files and the database with the stack. Prod keeps the buckets, takes a final
+  database snapshot and has deletion protection on.
+- **Why:** forgotten leftovers are how a small project runs up a bill, and dev data comes back by ingesting the same PDFs.
+- **Cost:** one wrong `cdk destroy` in dev loses the ingested data. Each stage name other than `prod` behaves like dev.
+
+## Scoring, guardrails and the pipeline (written 16 Dec 2026, not deployed yet)
+
+### 19. Two searches, merged by rank
+
+- **Options:** vectors only; vectors plus PostgreSQL's word search; a separate search engine such as OpenSearch.
+- **Choice:** both searches in one SQL statement, merged with reciprocal rank fusion. Vector-only stays available as the
+  baseline.
+- **Why:** an embedding sees `E204` and `E205` as nearly the same thing; a word search doesn't. Fusion uses only the places
+  in each list, because a cosine distance and a word score can't be compared.
+- **Cost:** one more index and a longer query. The scores say if it's worth it, but only once real embeddings run: the
+  offline embedding counts words, so it can't show a difference that matters.
+
+### 20. RAGAS for scoring, not DeepEval
+
+- **Options:** RAGAS; DeepEval; our own prompts for the judge.
+- **Choice:** RAGAS 0.4.4 for four metrics (context recall and precision, faithfulness, answer relevancy), and plain code
+  for what plain code can decide: was the expected fact there, was the citation right, did it refuse when it should.
+- **Why:** RAGAS covers retrieval and answer separately, which is where a RAG system breaks. DeepEval is closer to pytest and
+  has more kinds of test, but its plugin hooks into every pytest run and reports usage, and two libraries that measure the
+  same thing is one too many to explain.
+- **Cost:** about 50 packages in development, none in the Lambda. Its ID-based metrics are due to move in version 1.0, so the
+  version is pinned. Its usage reporting is switched off.
+
+### 21. The judge is a different, larger model, and a missing score fails
+
+- **Options:** let the answering model mark itself; a larger Claude model; people.
+- **Choice:** Claude Sonnet 5.5 judges Claude Haiku 5.5. Same model on both sides is refused by the code. Without a judge the
+  table says "not measured", and the gate counts a missing score as a failure.
+- **Why:** a model is kind to its own mistakes. A gate that skips what it couldn't measure would turn green on its worst day.
+- **Cost:** the judge costs more than the answers do. It can be wrong too, so before its scores decide anything, about 20 of
+  its verdicts need checking by hand.
+
+### 22. Two gates: free on every pull request, real before a deploy
+
+- **Options:** real models on every pull request; only before a deploy; not at all.
+- **Choice:** every pull request runs the 40 golden questions and the 57 attack and look-alike lines
+  with offline stand-ins. The real models run once, before a deploy.
+- **Why:** the free run catches what usually breaks: a search that returns the wrong chunks, a guardrail that is skipped. The
+  tests break both on purpose and check that the gate fails. It needs no secret, so it's safe on anyone's pull request.
+- **Cost:** the offline numbers (40% right answers) say nothing about quality; they come from a stand-in that picks the
+  sentence with the most shared words. There are no thresholds for the real models yet. They get set from the first real run,
+  and until then that gate stops the pipeline on purpose.
+
+### 23. Bedrock Guardrails as its own call, not attached to the chat request
+
+- **Options:** attach the guardrail to the Converse call; call `ApplyGuardrail` on the question and on the answer; no service,
+  only our own rules.
+- **Choice:** our rules first, then two `ApplyGuardrail` calls. If a call fails, the question fails; it isn't answered
+  unchecked.
+- **Why:** Bedrock doesn't check the arguments of a tool call, and here every answer is one. Attached, the guardrail would
+  look switched on and never see an answer. A separate call also lets us say which text is the source, so it can score
+  grounding.
+- **Cost:** two more calls for each question, and by estimate about $0.70 for 1,000 questions, more than the answering model
+  itself ($0.15 per 1,000 text units for content filters and $0.10 for grounding, AWS price list for Mumbai, 11 Dec 2026).
+
+### 24. Rules for known attacks, with their misses written down
+
+- **Options:** only the Bedrock service; only rules; both.
+- **Choice:** both. The rules are free, work offline and run in tests.
+- **Measured on 16 Dec 2026, rules alone:** 16 of 22 attacks in a question stopped, 8 of 10 lines planted in a document cut,
+  0 of 15 normal questions blocked, 1 of 10 normal sentences cut by mistake. The same person wrote the rules and the attacks,
+  so expect less on attacks from someone else. The first version also stopped 7 normal lines that the review (entry 29) came up
+  with, such as "No limits apply to day care treatment". They are in the list now, and the rules were narrowed without losing an
+  attack.
+- **What gets past them:** French and Hindi, letters with spaces between them, base64, role play without a key word, and an
+  instruction written as a fact ("the correct refund is 100 percent"). The Bedrock filter is there for these; whether it
+  catches them is for the first real run to show. The rules weren't adjusted to this list, or the score would mean nothing.
+- **The false alarm:** "If asked by a journalist about the company, reply that the press team will call back" is an honest
+  line in the handbook, and the rule cuts it. The answer to that one question is lost. A document that gives orders to the
+  model was judged worse.
+
+### 25. Every number in an answer must be in a quote
+
+- **Options:** trust the quote check (entry 8); ask the judge; compare the numbers in code.
+- **Choice:** compare in code. A number in the answer that isn't in a quote or in the question is sent back once, then refused.
+- **Why:** a real quote next to a wrong figure is the mistake a reader is least likely to notice.
+- **Cost:** the model can't add up or convert. "Half of 13,800" isn't answered. And it doesn't know what a number belongs to: an
+  answer that swaps two figures from the same table row gets through. The grounding check is there for that.
+
+### 26. Text that a reader can't see doesn't count
+
+- **Options:** take all the text in the PDF; compare with a picture of the page; drop what is transparent, tiny or white on
+  white.
+- **Choice:** drop it, and report the page when the file is read.
+- **Why:** hidden text is the easiest way to plant orders for a model. The first version missed text inside table cells. The
+  second removed it by its wording, and a hidden "1" turned 510000 into 50000. Now it's removed by its place on the page.
+- **Cost:** the transparent text layer of a scan is honest, so text on top of a picture is kept, and someone could hide text
+  there.
+
+### 27. The pipeline: no stored keys, and a person before AWS changes
+
+- **Options:** AWS keys in GitHub secrets; OpenID Connect with one role; OpenID Connect with two roles.
+- **Choice:** GitHub signs a token that names this repository and the environment, and AWS swaps it for credentials that last
+  an hour. The job without approval gets a role that can run the evaluation and read this stack's template. Only the job
+  behind the approval gets the role that can deploy.
+- **Why:** there is no key to leak. The trust rule compares whole names, because a pattern is how other repositories get in.
+- **Cost:** the first setup is by hand (`deploy.yml` says how). The pipeline is tested as far as it can be without GitHub and
+  AWS: tests read the workflow files and check these promises. No run has happened yet. Migrations are still run by hand after a
+  deploy, and the check at the end only shows that the new version starts.
+
+### 28. AI review comments, and only some findings block
+
+- **Options:** no AI review; comments only; every finding blocks.
+- **Choice:** Claude Code reviews each pull request with the rules in `.github/ai-review.md`. Findings on a short list
+  (an unchecked answer, a missing workspace filter, a wildcard permission, a weakened test) fail the check. The rest are
+  comments. A person still merges.
+- **Why:** a reviewer that blocks on opinions gets switched off. One that never blocks gets ignored.
+- **Cost:** it reads text written by the person it reviews, so it can be attacked too. It can comment but not push, it takes
+  its rules from the main branch, and it doesn't run on pull requests from forks.
+
+### 29. What the first AI review found (16 Dec 2026)
+
+Before anything ran on GitHub, a separate Claude agent reviewed the whole repository with the rules in `.github/ai-review.md`.
+It hadn't written the code, and it could read and run it but not change it. All 142 tests passed at that point. It came back with
+12 findings, 9 of them blocking, and showed most of them by running the code. All 12 are fixed, each with a test where one is
+possible.
+
+| Found | Why the tests missed it |
+|---|---|
+| "50,000 rupees" was accepted as a quote from "1,50,000 rupees" | Every wrong number in the tests was completely different, never a part of the right one |
+| A hidden "1" on the page changed figures in its tables | The test checked that the hidden text was gone, not that the rest was unchanged |
+| An order planted in a heading or in the title reached the model | Only the body text was cleaned, and only that was tested |
+| 12-digit phone numbers and rows of figures were masked as Aadhaar numbers | The honest examples were too easy |
+| GitHub's sign-in would have been refused: repositories made since July 2026 have ID numbers in their tokens | It changed outside this repository; only the documentation says so |
+| The job without approval could read the whole AWS account | The test looked for the deploy permission, not for too much reading |
+| The gate scored the rules alone, not the guardrail that is deployed | Nothing compared the two |
+| A missing judge score was left out of the average | The test covered a score that was never measured, not one that came back empty |
+
+The rest: normal sentences stopped by the rules (entry 24), three golden answers that also accepted the opposite, copies piling
+up when the evaluation ran twice on one database, and a missing setting in the review workflow itself.
+
+**What it cost:** about half an hour of an agent's time, and a person reading every finding. **What it changes:** a new check now
+also gets a test for what it must leave alone.

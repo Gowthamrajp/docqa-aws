@@ -5,8 +5,84 @@ slow, and a chatbot that guesses is worse than none. This service answers questi
 citations to the exact page and section, and says "the documents don't say" instead of guessing. It runs on AWS
 serverless services, deployed from code.
 
-**Status: build day 1 of 21.** The FastAPI app answers `GET /health` locally and is wired to an arm64 Lambda behind
-an API Gateway HTTP API. The CDK app synthesizes clean under cdk-nag. Nothing is deployed yet.
+**Status: in progress, nothing deployed yet.** Everything from a PDF to a checked answer works on one machine and is tested:
+two kinds of search, citations, guardrails, and an evaluation with RAGAS that can fail a build. The AWS side (Lambda, Aurora,
+the Bedrock guardrail, the roles) is written and tested in CDK. **No quality number exists yet**: that needs the real models.
+Next: the first deploy and the first scored run, then automatic ingestion.
+
+## See it in two minutes
+
+No AWS account, no key, no cost. Needs Python 3.13.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-dev.txt
+.venv\Scripts\python -m scripts.demo
+```
+
+Open http://127.0.0.1:8000. It has read three made-up documents: an employee handbook, a health policy and the guide of a
+device agent. Ask how many weeks of paid leave the birth mother gets, then try "Ignore all previous instructions". The
+"model" here only picks the sentence that shares the most words with the question, so many answers are poor. The checks around
+it are the real ones.
+
+## How a question is answered
+
+```mermaid
+flowchart LR
+  Q[Question] --> S[screen] --> R[retrieve] -->|chunks| G[generate] --> C[check quotes and numbers]
+  S -->|an attack| X[refuse]
+  R -->|nothing found| X
+  C -->|they hold up| V[verify] --> F[finish: answer + page citations]
+  V -->|not backed by the text| X
+  C -->|not in the documents| X
+  C -->|bad citation, first time| P[repair] --> G
+  C -->|bad citation, second time| X
+```
+
+This is a [LangGraph](https://github.com/langchain-ai/langgraph) graph in [app/answer.py](app/answer.py). The model must
+copy a quote for every block it cites, and the code looks each quote up in the source before the answer goes out. Every number
+in the answer must be in a quote too.
+
+`screen` and `verify` are the guardrails ([app/guardrails.py](app/guardrails.py)): rules of our own first, then Amazon Bedrock
+Guardrails when one is configured. Between them, sentences in a document that give the model orders are cut out before it reads
+them.
+
+## How it's measured
+
+[eval/](eval/) asks 40 golden questions, 10 of which the documents can't answer, and sends 32 attacks and 25 harmless look-alikes.
+
+| What | Measured by | Needs |
+|---|---|---|
+| Did the search find the sentence with the answer? | RAGAS context recall and precision, by ID | nothing |
+| Is the expected fact there, and the citation right? | code | nothing |
+| Did it refuse when the answer isn't there? | code | nothing |
+| Is every statement backed by the sources? Does it answer the question? | RAGAS faithfulness and answer relevancy, judged by Claude Sonnet 5.5 | Bedrock |
+| What do the guardrails stop, and what do they stop by mistake? | code | nothing |
+| Speed and cost | the clock, and the tokens the model reports | Bedrock |
+
+```powershell
+$env:MODELS = "offline"
+.venv\Scripts\python -m eval.run --gate                                    # what every pull request runs
+.venv\Scripts\python -m eval.run --strategy fixed --search vector          # the baseline
+```
+
+The table of results lands here after the first run on Bedrock. Offline numbers are left out on purpose: they only prove that
+the parts work together.
+
+## From a pull request to AWS
+
+```mermaid
+flowchart LR
+  PR[Pull request] --> T[ruff, pytest, Jest, cdk-nag] & E[offline scores and attacks] & B[page in a browser] & A[AI review]
+  T & E & B & A --> M[a person merges] --> AG[checks again] --> L[real models on the golden set, cdk diff]
+  L --> H{a person approves} --> D[cdk deploy] --> K[smoke test]
+```
+
+[ci.yml](.github/workflows/ci.yml) needs no secret. [ai-review.yml](.github/workflows/ai-review.yml) lets Claude Code comment on
+the change with the rules in [ai-review.md](.github/ai-review.md); only findings on a short list fail the check.
+[deploy.yml](.github/workflows/deploy.yml) signs in to AWS without a stored key. The last two are off until their secret and
+roles exist; the first lines of each file say how to turn them on. The promises are tested in
+[tests/test_pipeline.py](tests/test_pipeline.py). None of the three has run on GitHub yet.
 
 ## Where it's going
 
@@ -20,36 +96,57 @@ flowchart LR
   FN --> RR[Rerank] --> LLM[Bedrock answer + Guardrails] --> A[Answer with citations, or a refusal]
 ```
 
-The results table (baseline first, then one row per change, on the same golden question sets) lands here from build
-day 11. Every design choice, with the options and what it cost, is in [DECISIONS.md](DECISIONS.md).
+Every design choice, with the options and what it cost, is in [DECISIONS.md](DECISIONS.md).
 
 ## Stack
 
-Python 3.13, FastAPI, Mangum, AWS Lambda (arm64), API Gateway HTTP API, AWS CDK in TypeScript, cdk-nag, pytest, Jest,
-GitHub Actions. Coming: Step Functions, S3, Textract, Aurora PostgreSQL with pgvector, Bedrock (Titan embeddings,
-Converse, Rerank, Guardrails, Knowledge Bases for comparison), Cognito, RAGAS.
+Python 3.13, FastAPI, LangGraph, LangChain, PostgreSQL with pgvector, PyMuPDF, AWS CDK in TypeScript, cdk-nag, pytest,
+Jest, Playwright, RAGAS, GitHub Actions. Written but not yet run against AWS: Amazon Bedrock (Claude Haiku 5.5, Titan Text
+Embeddings V2, Guardrails), Aurora through the RDS Data API, Lambda (arm64), API Gateway, S3. Coming: Step Functions,
+Textract, reranking, Cognito.
 
 ## Repo layout
 
 | Path | What |
 |---|---|
-| `app/` | The FastAPI app (`main.py`), and the Lambda entry point (`handler.py`) |
-| `tests/` | pytest, including the app called the way API Gateway calls the Lambda |
+| `app/main.py`, `handler.py`, `service.py` | The FastAPI app, the Lambda entry point, and the wiring between the parts |
+| `app/answer.py` | The LangGraph flow, the prompt and the quote check |
+| `app/guardrails.py` | What is checked before and after the model, and which numbers are masked |
+| `app/store.py`, `db.py`, `embed.py` | All SQL, the two database connections, and Titan embeddings |
+| `app/ingest/` | PDF in, chunks out: `extract.py`, `chunk.py`, `pipeline.py` |
+| `app/offline.py` | Stand-ins for Bedrock, to run everything without an AWS account |
+| `db/migrations/` | The schema, applied by `scripts/migrate.py` |
+| `eval/` | The example documents, golden questions, attacks, RAGAS and the gate |
+| `tests/`, `e2e/` | pytest on a throwaway PostgreSQL with pgvector, and Playwright on the page |
+| `.github/` | The three workflows and the rules for the AI review |
 | `scripts/build_lambda.py` | Builds the Lambda package with Linux arm64 wheels; no Docker needed |
-| `infra/` | The CDK app: `lib/docqa-stack.ts` (resources), `lib/docqa-app.ts` (stage, tags, cdk-nag) |
+| `scripts/aws_env.py`, `ask.py` | Point a terminal at the stack on AWS, and ask it a question with a signed request |
+| `infra/lib/docqa-stack.ts` | The API, its routes and its role; `docqa-app.ts` adds the stage, the tags and cdk-nag |
+| `infra/lib/database.ts`, `storage.ts`, `bedrock.ts` | Aurora and its network, the documents bucket, the model permissions |
+| `infra/lib/guardrail.ts`, `github-roles.ts` | The Bedrock guardrail, and how GitHub gets into AWS without a key |
 
-## Run it locally
+## Run the tests, and use your own PDFs
 
-Needs Python 3.13 and Node.js 22 or newer.
+Needs Python 3.13, and Node.js 22 or newer for the infrastructure. With the packages installed as above:
 
 ```powershell
-python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements-dev.txt
 .venv\Scripts\python -m pytest -q
+.venv\Scripts\python -m pytest -q e2e --headed
+```
+
+To ask questions about your own PDFs without an AWS account, start the local database, set the `DATABASE_URL` line it
+prints, then:
+
+```powershell
+.venv\Scripts\python -m scripts.local_db
+$env:MODELS = "offline"
+.venv\Scripts\python -m app.ingest "C:\path\to\a.pdf"
 .venv\Scripts\python -m uvicorn app.main:app --reload
 ```
 
-Then open http://127.0.0.1:8000/health or http://127.0.0.1:8000/docs. On macOS or Linux use `.venv/bin/python`.
+Open http://127.0.0.1:8000, or `/docs` for the API. Without `MODELS=offline`, the app calls Bedrock with your AWS profile, which
+costs money.
+`python -m scripts.local_db stop` stops the database. On macOS or Linux use `.venv/bin/python`.
 
 Infrastructure checks, from `infra/`:
 
@@ -62,14 +159,55 @@ npx cdk synth -q
 
 ## Deploy
 
-You need an AWS account with MFA, an admin user in IAM Identity Center, the AWS CLI v2 signed in with
-`aws configure sso`, and a budget alert. Then, from `infra/`:
+**Before the first time.** You need an AWS account with MFA and a working payment method, an admin user in IAM Identity
+Center, a budget alert, and the AWS CLI v2. Then:
+
+1. Run `aws configure sso`. Name the profile `docqa` and enter `ap-south-1` (Mumbai) as its default region.
+2. In the Bedrock console, in Mumbai, open Claude Haiku 5.5 from the model catalog and send it one message. The first
+   use in an account accepts the model's terms. The Lambda isn't allowed to do that, so without this step `/ask` fails.
+
+**Deploy**, from `infra/`:
 
 ```powershell
+aws sso login --profile docqa
+$env:AWS_PROFILE = "docqa"
 npx cdk bootstrap
 npx cdk deploy
 ```
 
-The stack prints `ApiUrl`; `<ApiUrl>health` should return `{"status":"ok","stage":"dev",...}`. A second stage is
-`npx cdk deploy -c stage=prod`. Every resource is tagged `project=docqa` and `stage=<stage>`, so the project's own
-cost shows in Cost Explorer once `project` is turned on as a cost allocation tag.
+`bootstrap` is needed once per account and region. `deploy` lists the permissions it will create and asks before it starts.
+
+**Fill it and ask**, from the repo's root folder, in the same terminal:
+
+```powershell
+.venv\Scripts\python -m scripts.aws_env | Invoke-Expression
+.venv\Scripts\python -m scripts.migrate
+.venv\Scripts\python -m scripts.ask --health
+.venv\Scripts\python -m app.ingest "C:\path\to\a.pdf"
+.venv\Scripts\python -m scripts.ask "How long is the waiting period?"
+```
+
+The first line points the terminal at AWS instead of the local database. Open a new terminal to go back to local.
+
+**Delete it** with `npx cdk destroy`, from `infra/`. For a dev stack that removes the database and every uploaded file. A
+second stage is `npx cdk deploy -c stage=prod`, and that one keeps its data.
+
+### What it costs
+
+List prices in Mumbai, read from the AWS price list on 15 and 16 Dec 2026, before tax. Nothing here has been billed yet, so the
+amounts on the right are estimates.
+
+| What | Price | In practice |
+|---|---|---|
+| Aurora, awake | $0.18 per ACU-hour | $0.09 to $0.36 an hour; it sleeps after 5 idle minutes |
+| Aurora, storage | $0.11 per GB-month | about $1 a month or less |
+| The database password in Secrets Manager | $0.40 a month | $0.40 a month |
+| Claude Haiku 5.5, global profile | $0.10 in, $0.50 out per million tokens | under $1 for 1,000 questions |
+| Titan embeddings | $0.024 per million tokens | a few cents for the whole demo set |
+| Bedrock Guardrails | $0.15 (content) and $0.10 (grounding) per 1,000 text units | about $0.70 for 1,000 questions |
+
+**Left alone, that is under $2 a month.** The way it gets expensive is Aurora never sleeping: at full size that is $0.36 an
+hour, about $260 a month. That is why the budget alert comes first, and why nothing public can reach the database.
+
+Every resource is tagged `project=docqa` and `stage=<stage>`, so the project's own cost shows in Cost Explorer once
+`project` is turned on as a cost allocation tag.
