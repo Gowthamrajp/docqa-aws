@@ -8,7 +8,12 @@ requires-python = ">=3.13"
 testpaths = ["tests"]
 pythonpath = ["."]
 # Mangum calls asyncio.get_event_loop(), which Python 3.13 warns about; harmless on Lambda.
-filterwarnings = ["ignore:There is no current event loop:DeprecationWarning:mangum.adapter"]
+filterwarnings = [
+    "ignore:There is no current event loop:DeprecationWarning:mangum.adapter",
+    # RAGAS 0.4 plans to move its ID-based metrics in 1.0, and imports a package that is being retired. It's pinned.
+    "ignore:Importing IDBased:DeprecationWarning",
+    "ignore:`langchain-community`:DeprecationWarning",
+]
 
 [tool.ruff]
 line-length = 120

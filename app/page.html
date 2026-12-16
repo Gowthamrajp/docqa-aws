@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>docqa: ask the documents</title>
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, CanvasText 20%, Canvas); }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.5rem; margin: 0 0 1.5rem; }
+  label { display: block; font-weight: 600; margin-bottom: .25rem; }
+  textarea, select, button { font: inherit; padding: .5rem .6rem; border: 1px solid var(--line); border-radius: 6px; }
+  textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+  .row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; margin: .75rem 0 2rem; }
+  button { background: #1a56c4; color: #fff; border-color: #1a56c4; padding-inline: 1.25rem; }
+  button:disabled { opacity: .5; }
+  blockquote { margin: .75rem 0; padding: .25rem 0 .25rem .9rem; border-left: 3px solid var(--line); }
+  cite { display: block; font-style: normal; font-size: .9rem; opacity: .75; }
+  [role=alert] { color: #b3261e; }
+</style>
+</head>
+<body>
+<h1>Ask the documents</h1>
+<form id="form">
+  <label for="question">Question</label>
+  <textarea id="question" rows="2" minlength="3" maxlength="1000" required></textarea>
+  <div class="row">
+    <div><label for="search">Search</label>
+      <select id="search"><option value="hybrid">Meaning and words</option><option value="vector">Meaning only</option></select></div>
+    <div><label for="strategy">Chunks</label>
+      <select id="strategy"><option value="section">By section</option><option value="fixed">Fixed size</option></select></div>
+    <button id="ask">Ask</button>
+  </div>
+</form>
+<p role="alert" id="error" hidden></p>
+<section aria-live="polite" aria-label="Answer" id="result" hidden>
+  <p id="answer"></p>
+  <div id="sources"></div>
+</section>
+<script>
+const $ = (id) => document.getElementById(id);
+// textContent everywhere, never innerHTML: the answer and the quotes come from files that anyone may have written.
+const add = (parent, tag, text) => { const e = document.createElement(tag); e.textContent = text; parent.append(e); return e; };
+
+$('form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('ask').disabled = true;
+  $('error').hidden = $('result').hidden = true;
+  try {
+    const reply = await fetch('/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: $('question').value, search: $('search').value, strategy: $('strategy').value }),
+    });
+    const body = await reply.json().catch(() => ({}));
+    if (!reply.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'That question could not be sent.');
+    $('answer').textContent = body.answer;
+    $('sources').replaceChildren();
+    for (const c of body.citations) {
+      const quote = add($('sources'), 'blockquote', c.quote);
+      add(quote, 'cite', `${c.document}, page ${c.page}${c.section ? `, ${c.section}` : ''}`);
+    }
+    $('result').dataset.refused = body.refused;
+    $('result').hidden = false;
+  } catch (error) {
+    $('error').textContent = error instanceof TypeError ? 'The service did not answer. Is it running?' : error.message;
+    $('error').hidden = false;
+  } finally {
+    $('ask').disabled = false;
+  }
+});
+</script>
+</body>
+</html>

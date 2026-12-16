@@ -1,0 +1,3 @@
+# Reading and splitting PDFs. Kept out of the API package: /ask doesn't need them, and PyMuPDF alone is 60 MB.
+pymupdf==1.28.2
+langchain-text-splitters==1.2.0

@@ -1,0 +1,46 @@
+"""Puts the parts together: settings decide which database and which models the answer flow gets."""
+
+from typing import Any
+
+from app.answer import Answer, bedrock_chat, build_graph
+from app.db import Database, connect
+from app.documents import Search, Strategy
+from app.embed import Embedder, titan
+from app.guardrails import Guard, RuleGuard, guard_for
+from app.settings import Settings
+
+# Everyone shares one workspace until sign-in arrives. From build day 15 the workspace comes from the caller's token,
+# never from the request body: a caller who could name the workspace could read someone else's documents.
+DEMO_WORKSPACE = "demo"
+
+
+def embedder_for(settings: Settings) -> Embedder:
+    if settings.models == "offline":
+        from app.offline import WordCountEmbeddings
+
+        return WordCountEmbeddings()
+    return titan(settings)
+
+
+def chat_for(settings: Settings) -> Any:
+    if settings.models == "offline":
+        from app.offline import QuotingChat
+
+        return QuotingChat()
+    return bedrock_chat(settings)
+
+
+class Service:
+    def __init__(self, db: Database, embedder: Embedder, chat: Any, guard: Guard | None = None):
+        self.db = db
+        self._graph = build_graph(db, embedder, chat, guard or RuleGuard())
+
+    @classmethod
+    def from_settings(cls, settings: Settings) -> "Service":
+        return cls(connect(settings), embedder_for(settings), chat_for(settings), guard_for(settings))
+
+    def ask(
+        self, question: str, *, workspace_id: str, strategy: Strategy = "fixed", search: Search = "vector", k: int = 5
+    ) -> Answer:
+        state = {"question": question, "workspace_id": workspace_id, "strategy": strategy, "search": search, "k": k}
+        return self._graph.invoke(state)["result"]

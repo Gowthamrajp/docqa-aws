@@ -8,9 +8,21 @@ __pycache__/
 # Lambda package built by scripts/build_lambda.py
 build/
 
+# Local database from scripts/local_db.py
+.localdb/
+
 # Local settings and secrets
 .env
 .env.*
 
 # Demo corpora: listed with URLs and hashes in data/SOURCES.md, re-downloaded by scripts/fetch_corpora.py
 data/**/*.pdf
+
+# Scores from the offline stand-ins say nothing about quality; only real runs are kept
+eval/results/offline-*
+
+# What is deployed, fetched by deploy.yml to compare with
+infra/deployed.json
+
+# Browser traces from e2e/
+test-results/
