@@ -25,8 +25,11 @@ on:
         type: boolean
         default: true
 
+# Deploys go one at a time from start to finish, and none is stopped halfway. A run that waits for approval still counts: with a
+# lock on the last job only, a second run could list its changes against an AWS that the first one then changes.
+# A merge never touches AWS, so it gets a group of its own and its checks don't queue behind that approval.
 concurrency:
-  group: deploy-dev # one at a time, and never stop one halfway
+  group: ${{ github.event_name == 'push' && github.run_id || 'deploy-dev' }}
 
 permissions:
   contents: read
