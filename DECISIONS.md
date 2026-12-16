@@ -276,8 +276,11 @@ One entry per decision, added the day it's made: the options, the choice, why, a
   behind the approval gets the role that can deploy.
 - **Why:** there is no key to leak. The trust rule compares whole names, because a pattern is how other repositories get in.
 - **Cost:** the first setup is by hand (`deploy.yml` says how). The pipeline is tested as far as it can be without GitHub and
-  AWS: tests read the workflow files and check these promises. No run has happened yet. Migrations are still run by hand after a
-  deploy, and the check at the end only shows that the new version starts.
+  AWS: tests read the workflow files and check these promises. Migrations are still run by hand after a deploy, and the check at
+  the end only shows that the new version starts.
+- **First run, 16 Dec 2026:** GitHub signed in to AWS on the first try, with the ID numbers in the name that entry 29 is about. The
+  run before it never got that far: GitHub's machine died during the tests, and the dead job held up the next deploys until it was
+  cancelled. Every job has had a time limit since.
 
 ### 28. AI review comments, and only some findings block
 
