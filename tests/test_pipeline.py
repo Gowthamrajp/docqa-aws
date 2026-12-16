@@ -94,6 +94,13 @@ def test_a_gate_behind_a_pipe_still_fails_the_step() -> None:
 # Deployment
 
 
+def test_every_job_has_a_time_limit() -> None:
+    """GitHub's own is 6 hours. One machine that dies would block every deploy behind it for that long."""
+    jobs = [job for workflow in (CI, DEPLOY, REVIEW) for job in workflow["jobs"].values() if "uses" not in job]
+    assert len(jobs) >= 7
+    assert all(job.get("timeout-minutes", 360) <= 45 for job in jobs)
+
+
 def test_only_main_is_deployed_and_never_twice_at_once() -> None:
     assert DEPLOY["on"]["push"] == {"branches": ["main"]}
     assert "pull_request" not in DEPLOY["on"]

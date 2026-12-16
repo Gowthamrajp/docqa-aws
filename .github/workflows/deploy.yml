@@ -39,6 +39,7 @@ jobs:
     needs: checks
     if: github.event_name == 'workflow_dispatch' && vars.AWS_CHECK_ROLE_ARN != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     environment: dev-check
     services:
       # The same major version as Aurora (infra/lib/database.ts). Why not the bundled one: scripts/local_db.py.
@@ -102,6 +103,7 @@ jobs:
     needs: live-eval
     if: vars.AWS_DEPLOY_ROLE_ARN != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     environment: dev # waits here for the approval
     permissions:
       contents: read
