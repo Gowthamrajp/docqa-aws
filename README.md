@@ -67,6 +67,9 @@ $env:MODELS = "offline"
 .venv\Scripts\python -m eval.run --strategy fixed --search vector          # the baseline
 ```
 
+`MODELS=gemini` runs the same evaluation on Google's free API, with two Gemini models in place of the two Claude models. It's a first
+look without a bill. The numbers belong to Gemini, not to what runs on AWS.
+
 The table of results lands here after the first run on Bedrock. Offline numbers are left out on purpose: they only prove that
 the parts work together.
 
@@ -145,6 +148,10 @@ $env:MODELS = "offline"
 .venv\Scripts\python -m app.ingest "C:\path\to\a.pdf"
 .venv\Scripts\python -m uvicorn app.main:app --reload
 ```
+
+The offline stand-ins only copy the sentence that looks most like the question. For real answers without AWS, make a free key at
+https://aistudio.google.com/api-keys, save it with `python -m scripts.gemini_key`, and use `MODELS=gemini`. Google may use what its
+free API receives to improve its products, so don't use it with private documents.
 
 Open http://127.0.0.1:8000, or `/docs` for the API. Without `MODELS=offline`, the app calls Bedrock with your AWS profile, which
 costs money.

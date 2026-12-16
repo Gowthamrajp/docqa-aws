@@ -29,8 +29,8 @@ from app.text import contains, numbers, plain
 
 MAX_ATTEMPTS = 2  # the first answer and one repair
 MIN_QUOTE_CHARS = 10  # a shorter "quote", such as "the", would be found in any block
-# Bedrock stopped the model on purpose. Asking again would only repeat it.
-BLOCKED = {"guardrail_intervened", "content_filtered", "refusal"}
+# The provider stopped the model on purpose. Asking again would only repeat it. Capitals are Gemini's.
+BLOCKED = {"guardrail_intervened", "content_filtered", "refusal", "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"}
 
 BLOCKED_QUESTION = "I can only answer questions about the documents."
 NOT_FOUND = "I couldn't find an answer to that in the documents."
@@ -115,7 +115,7 @@ def build_graph(db: Database, embedder: Embedder, chat: BaseChatModel, guard: Gu
         return {"question": verdict.text} if verdict.allowed else {"reason": "blocked"}
 
     def retrieve(state: State) -> State:
-        vector = embedder.embed([state["question"]])[0].vector
+        vector = embedder.embed_query(state["question"])
         where = {
             "workspace_id": state["workspace_id"],
             "strategy": state["strategy"],
@@ -138,7 +138,7 @@ def build_graph(db: Database, embedder: Embedder, chat: BaseChatModel, guard: Gu
         draft, problems = read_draft(reply)
         if draft:
             problems = find_problems(draft, state["passages"], state["question"])
-        blocked = reply.response_metadata.get("stopReason") in BLOCKED
+        blocked = stop_reason(reply) in BLOCKED
         return {"draft": draft, "problems": problems, "blocked": blocked}
 
     def repair(state: State) -> State:
@@ -207,6 +207,10 @@ def _inside(text: str) -> str:
     return text.replace("<block", "< block").replace("</block", "< /block")
 
 
+def stop_reason(reply: AIMessage) -> str | None:
+    return reply.response_metadata.get("stopReason") or reply.response_metadata.get("finish_reason")
+
+
 def read_draft(reply: AIMessage) -> tuple[submit_answer | None, list[str]]:
     call = next((c for c in reply.tool_calls if c["name"] == submit_answer.__name__), None)
     if call is None:
@@ -215,7 +219,7 @@ def read_draft(reply: AIMessage) -> tuple[submit_answer | None, list[str]]:
         return submit_answer.model_validate(call["args"]), []
     except ValidationError as error:
         problems = [f"{'.'.join(map(str, e['loc'])) or 'arguments'}: {e['msg']}" for e in error.errors()]
-        if reply.response_metadata.get("stopReason") == "max_tokens":
+        if stop_reason(reply) in ("max_tokens", "MAX_TOKENS"):
             problems.append("The answer was cut off. Make it shorter.")
         return None, problems
 

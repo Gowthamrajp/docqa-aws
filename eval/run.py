@@ -6,6 +6,7 @@ python -m eval.run --gate                            also compare with eval/thre
 
 MODELS decides who answers. "offline" needs no AWS account, costs nothing and runs on every pull request, but it only
 proves that the parts work together. Scores for the real system come from MODELS=bedrock, which costs a little.
+"gemini" gives real answers for free, from another model than the one on AWS, so its scores count only for Gemini.
 """
 
 import argparse
@@ -32,7 +33,7 @@ from app.settings import Settings, get_settings
 from app.store import Passage
 from app.text import contains
 from eval.corpus import build
-from eval.judge import Judge, bedrock_judge, search_scores
+from eval.judge import Judge, judge_for, search_scores
 from scripts.migrate import migrate
 
 HERE = Path(__file__).parent
@@ -182,12 +183,14 @@ def main() -> None:
     if args.gate and not limits:  # before the run, because a real one costs money
         sys.exit(f"No thresholds for {settings.models} yet. Run without --gate, then set them from that result.")
     embedder = embedder_for(settings)
-    judge = None if settings.models == "offline" else bedrock_judge(settings, embedder)
+    judge = judge_for(settings, embedder)
     setup = {"strategy": args.strategy, "search": args.search, "k": args.k}
     with database(settings) as db:
         migrate(db)
         report = evaluate(db, embedder, chat_for(settings), guard_for(settings), judge, setup)
 
+    if settings.models != "bedrock":
+        report["summary"]["usd_per_1000"] = 0.0  # neither the stand-ins nor the free API cost anything
     report = {"models": settings.models, **report}
     name = f"{settings.models}-{args.strategy}-{args.search}-k{args.k}.json"
     path = HERE / "results" / name

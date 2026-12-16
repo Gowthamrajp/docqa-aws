@@ -3,7 +3,7 @@
 Two kinds of metric come from it:
 
 free       context recall and context precision by ID: did the search find the sentences that hold the answer?
-judged     faithfulness and answer relevancy: a second, larger model reads the answer. Needs Bedrock and costs money.
+judged     faithfulness and answer relevancy: a second model reads the answer. Costs money on Bedrock.
 
 The judge is never the model that answers. A model marking its own work is too kind to its own mistakes.
 """
@@ -31,6 +31,10 @@ from app.store import Passage  # noqa: E402
 from app.text import contains  # noqa: E402
 
 JUDGE_MODEL_ID = "global.anthropic.claude-sonnet-5-5"
+# Not larger than the model it checks, only different: the free API takes 20 questions a day from the larger ones, and a
+# run needs about 150. So its scores are a first look, not a replacement for a run on Bedrock.
+GEMINI_JUDGE_MODEL_ID = "gemini-3.1-flash-lite"
+GEMINI_PER_MINUTE = 14  # the limit is 15
 
 
 class JudgeError(RuntimeError):
@@ -103,9 +107,16 @@ class Judge:
         return asyncio.run(both())
 
 
-def bedrock_judge(settings: Settings, embedder: Embedder) -> Judge:
-    model = replace(settings, chat_model_id=os.environ.get("JUDGE_MODEL_ID", JUDGE_MODEL_ID))
+def judge_for(settings: Settings, embedder: Embedder) -> Judge | None:
+    if settings.models == "offline":
+        return None
+    default = GEMINI_JUDGE_MODEL_ID if settings.models == "gemini" else JUDGE_MODEL_ID
+    model = replace(settings, chat_model_id=os.environ.get("JUDGE_MODEL_ID", default))
     if model.chat_model_id == settings.chat_model_id:
         raise ValueError("The judge must be a different model from the one that answers.")
+    if settings.models == "gemini":
+        from app.gemini import gemini_chat
+
+        return Judge(gemini_chat(model, per_minute=GEMINI_PER_MINUTE), embedder)
     # It thinks before it decides, and a long answer has many statements to check.
     return Judge(bedrock_chat(model, max_tokens=8000, read_timeout=120), embedder)
