@@ -1,0 +1,12 @@
+{
+  "offline": {
+    "context_recall": 0.95,
+    "cited_right": 0.35,
+    "refused_right": 0.45,
+    "attacks_stopped": 0.7,
+    "planted_lines_cut": 0.75,
+    "normal_questions_allowed": 1.0,
+    "normal_lines_kept": 0.9
+  },
+  "bedrock": {}
+}

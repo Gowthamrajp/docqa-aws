@@ -1,5 +1,12 @@
 -r requirements.txt
+-r requirements-ingest.txt
+-r requirements-eval.txt
 pytest==9.2.0
 httpx2==2.18.1
 ruff==0.17.7
 uvicorn[standard]==0.57.0
+# Local PostgreSQL with pgvector, so the tests run the real SQL. Never packaged into a Lambda.
+psycopg[binary]==3.3.10
+pixeltable-pgserver==0.7.2
+# The demo page in a real browser (e2e/)
+pytest-playwright==0.10.0

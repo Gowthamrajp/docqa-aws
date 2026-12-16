@@ -1,0 +1,2 @@
+# The evaluation only (eval/). RAGAS brings about 50 packages, so it stays out of the app and out of the Lambda.
+ragas==0.4.4
