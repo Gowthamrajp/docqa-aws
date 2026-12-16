@@ -1,10 +1,20 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import * as cdk from 'aws-cdk-lib/core';
+import * as s3 from 'aws-cdk-lib/aws-s3';
 import { Match, Template } from 'aws-cdk-lib/assertions';
-import { configureApp } from '../lib/docqa-app';
+import { CHAT_MODEL_ID, EMBEDDING_MODEL_ID, JUDGE_MODEL_ID } from '../lib/bedrock';
+import { configureApp, REGION } from '../lib/docqa-app';
+import { Guardrail } from '../lib/guardrail';
+import { REPO_ROOT } from '../lib/python-asset';
+
+// The flags in cdk.json change what is made, so load them as the CDK command does. Otherwise these tests would check a
+// slightly different stack from the one that deploys.
+const { context: flags } = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'infra', 'cdk.json'), 'utf8'));
 
 // Skip bundling (no pip download in unit tests); the asset hash comes from the source files anyway.
 function newApp(context: Record<string, unknown> = {}): cdk.App {
-  return new cdk.App({ context: { 'aws:cdk:bundling-stacks': [], ...context } });
+  return new cdk.App({ context: { ...flags, 'aws:cdk:bundling-stacks': [], ...context } });
 }
 
 describe('docqa stack', () => {
@@ -16,19 +26,50 @@ describe('docqa stack', () => {
     expect(stack.stackName).toBe('docqa-dev');
   });
 
+  describe('when signed in to AWS with another default region', () => {
+    const before = { ...process.env };
+    afterEach(() => {
+      process.env = before;
+    });
+
+    test('still goes to Mumbai, and asks AWS nothing that would write the account number into the repo', () => {
+      process.env = { ...before, CDK_DEFAULT_ACCOUNT: '1'.repeat(12), CDK_DEFAULT_REGION: 'us-east-1' };
+      const signedIn = newApp();
+      expect(configureApp(signedIn).region).toBe(REGION);
+      // CDK saves the answers to its lookups in cdk.context.json, under the account number.
+      expect(signedIn.synth().manifest.missing ?? []).toEqual([]);
+    });
+  });
+
   test('runs the FastAPI app on an arm64 Python 3.13 Lambda', () => {
     template.hasResourceProperties('AWS::Lambda::Function', {
       Runtime: 'python3.13',
       Architectures: ['arm64'],
       Handler: 'app.handler.handler',
-      Timeout: 25,
-      Environment: { Variables: { STAGE: 'dev' } },
+      Timeout: 29,
+      Environment: {
+        Variables: Match.objectLike({ STAGE: 'dev', DB_NAME: 'docqa', CHAT_MODEL_ID, EMBEDDING_MODEL_ID }),
+      },
+      LoggingConfig: Match.objectLike({ LogFormat: 'JSON', ApplicationLogLevel: 'INFO' }),
     });
   });
 
-  test('exposes GET /health through an HTTP API', () => {
-    template.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'GET /health' });
-    template.resourceCountIs('AWS::ApiGatewayV2::Route', 1);
+  test('uses the same models as the Python defaults, which ingestion from a laptop runs on', () => {
+    const settings = fs.readFileSync(path.join(REPO_ROOT, 'app', 'settings.py'), 'utf8');
+    expect(settings).toContain(`chat_model_id: str = "${CHAT_MODEL_ID}"`);
+    expect(settings).toContain(`embedding_model_id: str = "${EMBEDDING_MODEL_ID}"`);
+  });
+
+  test('leaves only /health open; every route that costs money needs a signed request', () => {
+    const routes = Object.values(template.findResources('AWS::ApiGatewayV2::Route')).map((route) => [
+      route.Properties.RouteKey,
+      route.Properties.AuthorizationType,
+    ]);
+    expect(Object.fromEntries(routes)).toEqual({
+      'GET /health': 'NONE',
+      'GET /health/db': 'AWS_IAM',
+      'POST /ask': 'AWS_IAM',
+    });
   });
 
   test('throttles the default stage and writes access logs', () => {
@@ -38,6 +79,26 @@ describe('docqa stack', () => {
       DefaultRouteSettings: { ThrottlingRateLimit: 10, ThrottlingBurstLimit: 20 },
       AccessLogSettings: Match.objectLike({ DestinationArn: Match.anyValue() }),
     });
+  });
+
+  test('lets the function reach one database, one secret and two models, and nothing by wildcard', () => {
+    const policies = Object.values(template.findResources('AWS::IAM::Policy'));
+    expect(policies).toHaveLength(1);
+    const statements: { Action: string | string[]; Resource: unknown; Condition?: unknown }[] =
+      policies[0].Properties.PolicyDocument.Statement;
+    const services = new Set(statements.flatMap((s) => [s.Action].flat()).map((action) => action.split(':')[0]));
+    expect([...services].sort()).toEqual(['bedrock', 'logs', 'rds-data', 'secretsmanager']);
+    expect(JSON.stringify(statements)).not.toContain('*');
+
+    const models = statements.filter((s) => s.Action === 'bedrock:InvokeModel');
+    expect(models).toHaveLength(4);
+    expect(JSON.stringify(statements)).not.toContain(JUDGE_MODEL_ID);
+    // The bare model may be called only through the global profile, so its own quota and price always apply.
+    const bare = models.filter((s) => JSON.stringify(s.Resource).includes('foundation-model/anthropic.'));
+    expect(bare).toHaveLength(2);
+    for (const statement of bare) {
+      expect(JSON.stringify(statement.Condition)).toContain('bedrock:InferenceProfileArn');
+    }
   });
 
   test('gives the function role no managed policies', () => {
@@ -64,6 +125,200 @@ describe('docqa stack', () => {
 
   test('passes cdk-nag AwsSolutions checks (synth throws on any unacknowledged finding)', () => {
     expect(() => app.synth()).not.toThrow();
+  });
+
+  test('would fail that check if someone added a careless resource', () => {
+    const other = newApp();
+    new s3.Bucket(configureApp(other), 'Careless');
+    expect(() => other.synth()).toThrow();
+  });
+});
+
+describe('guardrail', () => {
+  const template = Template.fromStack(configureApp(newApp()));
+
+  test('looks for attacks in the question and for answers without support', () => {
+    template.hasResourceProperties('AWS::Bedrock::Guardrail', {
+      ContentPolicyConfig: {
+        FiltersConfig: Match.arrayWith([{ Type: 'PROMPT_ATTACK', InputStrength: 'HIGH', OutputStrength: 'NONE' }]),
+      },
+      ContextualGroundingPolicyConfig: { FiltersConfig: Match.arrayWith([{ Type: 'GROUNDING', Threshold: 0.7 }]) },
+    });
+  });
+
+  test('is the one the function uses, at a fixed version, and the function may call it', () => {
+    const [id] = Object.keys(template.findResources('AWS::Bedrock::Guardrail'));
+    const [version] = Object.keys(template.findResources('AWS::Bedrock::GuardrailVersion'));
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Environment: {
+        Variables: Match.objectLike({
+          GUARDRAIL_ID: { 'Fn::GetAtt': [id, 'GuardrailId'] },
+          GUARDRAIL_VERSION: { 'Fn::GetAtt': [version, 'Version'] },
+        }),
+      },
+    });
+    template.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: 'bedrock:ApplyGuardrail',
+            Resource: { 'Fn::GetAtt': [id, 'GuardrailArn'] },
+          }),
+        ]),
+      }),
+    });
+  });
+});
+
+describe('changing the guardrail settings', () => {
+  const versionOf = (description: string) => {
+    const stack = new cdk.Stack(newApp(), 'test');
+    new Guardrail(stack, 'Guardrail', { stage: 'dev', settings: { description } });
+    return Object.keys(Template.fromStack(stack).findResources('AWS::Bedrock::GuardrailVersion'))[0];
+  };
+
+  test('makes a new version, or the function would keep using the old settings', () => {
+    expect(versionOf('a')).toBe(versionOf('a'));
+    expect(versionOf('a')).not.toBe(versionOf('b'));
+  });
+});
+
+describe('the roles for GitHub Actions', () => {
+  const app = newApp({ github: 'someone/docqa' });
+  configureApp(app);
+  const template = Template.fromStack(app.node.findChild('docqa-github') as cdk.Stack);
+  const trust = (logicalId: string) => {
+    const [role] = Object.entries(template.findResources('AWS::IAM::Role')).filter(([id]) => id.startsWith(logicalId));
+    return role[1].Properties.AssumeRolePolicyDocument.Statement[0].Condition;
+  };
+  const allowed = (logicalId: string) => {
+    const policies = Object.entries(template.findResources('AWS::IAM::Policy'));
+    const [, policy] = policies.find(([id]) => id.startsWith(logicalId))!;
+    return JSON.stringify(policy.Properties.PolicyDocument.Statement);
+  };
+
+  test('only exist when a repository is named', () => {
+    const plain = newApp();
+    configureApp(plain);
+    expect(plain.node.tryFindChild('docqa-github')).toBeUndefined();
+  });
+
+  test('trust one repository and one environment each, with no patterns', () => {
+    const issuer = 'token.actions.githubusercontent.com';
+    for (const [role, environment] of [['CheckRole', 'dev-check'], ['DeployRole', 'dev']]) {
+      expect(trust(role)).toEqual({
+        StringEquals: {
+          [`${issuer}:aud`]: 'sts.amazonaws.com',
+          [`${issuer}:sub`]: `repo:someone/docqa:environment:${environment}`,
+        },
+      });
+    }
+  });
+
+  test('keep the job without approval away from deploying', () => {
+    // Not even CDK's lookup role: it can read every file in the account.
+    expect(allowed('CheckRole')).not.toContain('sts:AssumeRole');
+    expect(allowed('CheckRole')).toContain('stack/docqa-dev/*');
+    expect(allowed('CheckRole')).toContain('bedrock:ApplyGuardrail');
+    expect(allowed('CheckRole')).toContain(JUDGE_MODEL_ID);
+    expect(allowed('DeployRole')).toContain('cdk-hnb659fds-deploy');
+    expect(allowed('DeployRole')).not.toContain('bedrock');
+  });
+
+  test('take the ID numbers that GitHub puts in the tokens of newer repositories', () => {
+    const newer = newApp({ github: 'someone@12/docqa@345' });
+    configureApp(newer);
+    const roles = Template.fromStack(newer.node.findChild('docqa-github') as cdk.Stack).findResources('AWS::IAM::Role');
+    expect(JSON.stringify(roles)).toContain('"repo:someone@12/docqa@345:environment:dev"');
+  });
+
+  test('pass cdk-nag, and refuse something that is not one repository', () => {
+    expect(() => app.synth()).not.toThrow();
+    for (const github of ['someone/*', 'someone', 'someone@12/docqa', 'a/b:ref:x']) {
+      expect(() => configureApp(newApp({ github }))).toThrow(/owner\/name/);
+    }
+  });
+});
+
+describe('database', () => {
+  const template = Template.fromStack(configureApp(newApp()));
+
+  test('pauses when idle, has a ceiling, and speaks the Data API', () => {
+    template.hasResourceProperties('AWS::RDS::DBCluster', {
+      Engine: 'aurora-postgresql',
+      ServerlessV2ScalingConfiguration: { MinCapacity: 0, MaxCapacity: 2, SecondsUntilAutoPause: 300 },
+      EnableHttpEndpoint: true,
+      StorageEncrypted: true,
+      ManageMasterUserPassword: true,
+    });
+    template.resourceCountIs('AWS::RDS::DBInstance', 1);
+  });
+
+  test('runs a version whose pgvector can search with a filter (0.8, from 16.8 and 17.4)', () => {
+    const [cluster] = Object.values(template.findResources('AWS::RDS::DBCluster'));
+    const [major, minor] = cluster.Properties.EngineVersion.split('.').map(Number);
+    expect(major > 17 || (major === 17 && minor >= 4) || (major === 16 && minor >= 8)).toBe(true);
+  });
+
+  test('cannot be reached over the network, and nothing here bills by the hour', () => {
+    for (const type of ['InternetGateway', 'NatGateway', 'EIP', 'VPCEndpoint', 'SecurityGroupIngress']) {
+      template.resourceCountIs(`AWS::EC2::${type}`, 0);
+    }
+    template.allResourcesProperties('AWS::EC2::SecurityGroup', { SecurityGroupIngress: Match.absent() });
+    template.allResourcesProperties('AWS::RDS::DBInstance', { PubliclyAccessible: false });
+    // Every VPC comes with a default security group that lets its members talk to each other. This empties it.
+    template.resourceCountIs('Custom::VpcRestrictDefaultSG', 1);
+  });
+});
+
+describe('documents bucket', () => {
+  const template = Template.fromStack(configureApp(newApp()));
+
+  test('is private, encrypted and versioned', () => {
+    template.allResourcesProperties('AWS::S3::Bucket', {
+      BucketEncryption: Match.anyValue(),
+      PublicAccessBlockConfiguration: {
+        BlockPublicAcls: true,
+        BlockPublicPolicy: true,
+        IgnorePublicAcls: true,
+        RestrictPublicBuckets: true,
+      },
+    });
+    template.hasResourceProperties('AWS::S3::Bucket', {
+      VersioningConfiguration: { Status: 'Enabled' },
+      LoggingConfiguration: Match.objectLike({ LogFilePrefix: 'documents/' }),
+    });
+  });
+
+  test('refuses unencrypted connections', () => {
+    template.allResourcesProperties('AWS::S3::BucketPolicy', {
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([
+          Match.objectLike({ Effect: 'Deny', Condition: { Bool: { 'aws:SecureTransport': 'false' } } }),
+        ]),
+      }),
+    });
+  });
+});
+
+describe('deleting the stack', () => {
+  const policies = (stage: string) => {
+    const template = Template.fromStack(configureApp(newApp({ stage })));
+    const of = (type: string) => Object.values(template.findResources(type)).map((r) => r.DeletionPolicy);
+    const [cluster] = Object.values(template.findResources('AWS::RDS::DBCluster'));
+    return {
+      buckets: of('AWS::S3::Bucket'),
+      cluster: of('AWS::RDS::DBCluster'),
+      protected: cluster.Properties.DeletionProtection,
+    };
+  };
+
+  test('dev leaves nothing behind to pay for', () => {
+    expect(policies('dev')).toEqual({ buckets: ['Delete', 'Delete'], cluster: ['Delete'], protected: false });
+  });
+
+  test('prod keeps the files and a database snapshot', () => {
+    expect(policies('prod')).toEqual({ buckets: ['Retain', 'Retain'], cluster: ['Snapshot'], protected: true });
   });
 });
 
