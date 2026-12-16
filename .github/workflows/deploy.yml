@@ -33,6 +33,14 @@ jobs:
     if: vars.AWS_CHECK_ROLE_ARN != ''
     runs-on: ubuntu-latest
     environment: dev-check
+    services:
+      # The same major version as Aurora (infra/lib/database.ts). Why not the bundled one: scripts/local_db.py.
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg17
+        env:
+          POSTGRES_PASSWORD: test # lives as long as the job
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
     permissions:
       contents: read
       id-token: write # swapped for AWS credentials that last an hour; no key is stored in GitHub
@@ -70,6 +78,7 @@ jobs:
         shell: bash
         env:
           MODELS: bedrock
+          TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
         run: python -m eval.run --gate | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Show what would change on AWS
         shell: bash

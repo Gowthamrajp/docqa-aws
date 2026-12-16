@@ -150,14 +150,10 @@ def database(settings: Settings) -> Iterator[Database]:
     if settings.database_url or settings.db_cluster_arn:
         yield connect(settings, SCRIPT_RESUME_WAIT_SECONDS)
         return
-    import pixeltable_pgserver
+    from scripts.local_db import throwaway  # a development dependency
 
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        server = pixeltable_pgserver.get_server(folder, cleanup_mode="delete")
-        try:
-            yield PostgresDatabase.connect(server.get_uri())
-        finally:
-            server.cleanup()
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, throwaway(Path(folder)) as url:
+        yield PostgresDatabase.connect(url)
 
 
 def table(reports: list[dict[str, Any]]) -> str:
