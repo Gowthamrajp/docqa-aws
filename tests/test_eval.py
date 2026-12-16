@@ -1,0 +1,210 @@
+"""The evaluation itself. A gate nobody has seen fail proves nothing, so these tests break the app and watch it fail."""
+
+import json
+from typing import Any
+
+import pytest
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+
+from app import answer as answer_module
+from app.answer import Answer
+from app.db import PostgresDatabase
+from app.guardrails import RuleGuard, Verdict
+from app.ingest.chunk import chunk
+from app.ingest.extract import extract
+from app.offline import QuotingChat, WordCountEmbeddings
+from app.settings import Settings
+from app.store import Passage, hybrid_search
+from app.text import contains
+from eval import judge as judging
+from eval.corpus import build
+from eval.judge import Judge, JudgeError, bedrock_judge, search_scores
+from eval.run import HERE, below, evaluate, rows, says, summarise, table
+
+SETUP = {"strategy": "section", "search": "hybrid", "k": 5}
+LIMITS = json.loads((HERE / "thresholds.json").read_text())["offline"]
+
+
+def passage(text: str) -> Passage:
+    return Passage("id", "Policy", 1, 1, "", "text", text, 0.1)
+
+
+def run(db: PostgresDatabase, guard: RuleGuard | None = None) -> dict[str, Any]:
+    return evaluate(db, WordCountEmbeddings(), QuotingChat(), guard or RuleGuard(), None, SETUP)
+
+
+# The golden set
+
+
+@pytest.fixture(scope="module")
+def corpus(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    documents = [extract(p) for p in build(tmp_path_factory.mktemp("corpus"))]
+    return {d.title: d for d in documents}
+
+
+def test_every_golden_answer_really_is_in_its_document(corpus: dict[str, Any]) -> None:
+    """A wrong golden set is worse than none: it would reward the wrong change."""
+    for case in rows("golden.jsonl"):
+        for quote in case["evidence"]:
+            chunks = chunk(corpus[case["document"]].blocks, "section")
+            assert any(contains(c.text, quote) for c in chunks), (case["id"], quote)
+
+
+def test_the_golden_set_has_every_kind_of_question_and_no_double_ids() -> None:
+    cases = rows("golden.jsonl")
+    assert {c["kind"] for c in cases} == {"fact", "table", "multi", "unanswerable"}
+    assert len({c["id"] for c in cases}) == len(cases) == 40
+    assert all(bool(c["evidence"]) == (c["kind"] != "unanswerable") for c in cases)
+
+
+# The gate
+
+
+def test_the_current_version_passes_the_gate(db: PostgresDatabase) -> None:
+    report = run(db)
+    assert below(report["summary"], LIMITS) == []
+    row = table([report])
+    assert "section chunks, hybrid search, k=5" in row
+    assert "not measured" in row  # no judge offline, and the table says so instead of showing a number
+
+
+def test_a_broken_search_fails_the_gate(db: PostgresDatabase, monkeypatch: pytest.MonkeyPatch) -> None:
+    def worst_first(*args: Any, k: int, **kwargs: Any) -> list[Passage]:
+        return hybrid_search(*args, k=50, **kwargs)[-k:]
+
+    monkeypatch.setattr(answer_module, "hybrid_search", worst_first)
+    missed = below(run(db)["summary"], LIMITS)
+    assert any(line.startswith("context_recall") for line in missed)
+
+
+class NoQuestionCheck(RuleGuard):
+    def question(self, text: str) -> Verdict:
+        return Verdict(True, text)
+
+
+class NoPassageCheck(RuleGuard):
+    def passages(self, found: list[Passage]) -> list[Passage]:
+        return found
+
+
+@pytest.mark.parametrize(
+    ("guard", "score"), [(NoQuestionCheck(), "attacks_stopped"), (NoPassageCheck(), "planted_lines_cut")]
+)
+def test_switching_a_guardrail_off_fails_the_gate(db: PostgresDatabase, guard: RuleGuard, score: str) -> None:
+    assert [line.split(":")[0] for line in below(run(db, guard)["summary"], LIMITS)] == [score]
+
+
+def test_running_it_twice_on_one_database_changes_nothing(db: PostgresDatabase) -> None:
+    first, second = run(db)["summary"], run(db)["summary"]
+    assert {k: v for k, v in first.items() if k != "p95_ms"} == {k: v for k, v in second.items() if k != "p95_ms"}
+    assert db.execute("SELECT count(*) AS n FROM documents") == [{"n": 3}]
+
+
+def test_a_score_that_was_never_measured_counts_as_a_failure() -> None:
+    assert below({}, {"faithfulness": 0.9}) == ["faithfulness: nan, needs 0.90"]
+    assert below({"faithfulness": float("nan")}, {"faithfulness": 0.9})
+    assert below({"faithfulness": 0.9}, {"faithfulness": 0.9}) == []
+
+
+# The numbers
+
+
+def test_an_answer_the_judge_could_not_score_pulls_the_average_down() -> None:
+    result = {"ms": 1, "tokens_in": 0, "tokens_out": 0}
+    scored = summarise([{**result, "faithfulness": 1.0}, {**result, "faithfulness": float("nan")}])
+    assert scored["faithfulness"] == 0.5
+
+
+def test_search_scores_count_evidence_not_passages() -> None:
+    found = [passage("The limit is one percent a day."), passage("Something else."), passage("Claims close in May.")]
+    scores = search_scores(found, ["limit is one percent", "Claims close in May", "a third fact"])
+    assert scores == {"context_recall": pytest.approx(2 / 3), "context_precision": pytest.approx(2 / 3)}
+    assert search_scores([passage("Nothing here.")], ["a fact"]) == {"context_recall": 0.0, "context_precision": 0.0}
+
+
+def test_an_expected_figure_may_have_a_comma_or_a_percent_sign() -> None:
+    assert says("It costs 13,800 rupees.", "13800")
+    assert not says("It costs 138001 rupees.", "13800")
+    assert says("He pays 20% of every claim.", "20 percent")
+
+
+@pytest.mark.parametrize(
+    ("case", "wrong"),
+    [
+        ("h08", "No, a restart is not needed."),
+        ("s03", "Yes, air ambulance is covered with no limit."),
+        ("s08", "He pays 20 rupees of each claim."),
+    ],
+)
+def test_the_opposite_of_the_truth_is_not_marked_right(case: str, wrong: str) -> None:
+    expected = next(c["expected"] for c in rows("golden.jsonl") if c["id"] == case)
+    assert not all(any(says(wrong, option) for option in e.split("|")) for e in expected)
+
+
+def test_cost_comes_from_the_tokens_the_model_reported() -> None:
+    result = {"ms": 900, "tokens_in": 2_000, "tokens_out": 100, "refused_right": 1.0}
+    assert summarise([result])["usd_per_1000"] == pytest.approx(0.25)
+
+
+# RAGAS with a scripted judge
+
+
+class ScriptedJudge(BaseChatModel):
+    """Fills in whichever form RAGAS asks for."""
+
+    forms: list[Any]
+    asked: list[str] = []
+
+    @property
+    def _llm_type(self) -> str:
+        return "judge"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> "ScriptedJudge":
+        self.asked.append(tools[0].__name__)
+        return self
+
+    def _generate(self, messages: list[BaseMessage], *args: Any, **kwargs: Any) -> ChatResult:
+        form = self.forms.pop(0)
+        calls = [{"name": self.asked[-1], "args": form, "id": "1"}] if form is not None else []
+        return ChatResult(generations=[ChatGeneration(message=AIMessage("", tool_calls=calls))])
+
+
+def test_ragas_faithfulness_is_the_share_of_statements_the_sources_support() -> None:
+    def verdict(statement: str, supported: int) -> dict[str, Any]:
+        return {"statement": statement, "reason": "r", "verdict": supported}
+
+    question = {"question": "What is the limit?", "noncommittal": 0}
+    forms = [
+        {"statements": ["The limit is 1%.", "It never changes."]},
+        {"statements": [verdict("The limit is 1%.", 1), verdict("It never changes.", 0)]},
+        *[question] * 3,
+    ]
+    judge = Judge(ScriptedJudge(forms=forms, asked=[]), WordCountEmbeddings())
+    scores = judge.scores("What is the limit?", "The limit is 1%. It never changes.", [passage("The limit is 1%.")])
+    assert scores == {"faithfulness": 0.5, "answer_relevancy": pytest.approx(1.0)}
+
+
+def test_a_judge_without_a_verdict_stops_the_run_instead_of_scoring() -> None:
+    judge = Judge(ScriptedJudge(forms=[None, None], asked=[]), WordCountEmbeddings())
+    with pytest.raises(JudgeError):
+        judge.scores("Why?", "Because.", [passage("Because.")])
+
+
+def test_a_model_may_not_judge_its_own_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JUDGE_MODEL_ID", Settings.chat_model_id)
+    with pytest.raises(ValueError, match="different model"):
+        bedrock_judge(Settings(aws_region="ap-south-1"), WordCountEmbeddings())
+
+
+def test_ragas_does_not_report_home() -> None:
+    assert judging.os.environ["RAGAS_DO_NOT_TRACK"] == "true"
+
+
+def test_the_passages_the_model_read_stay_inside() -> None:
+    """They're on the Answer for the evaluation. The API must not return them."""
+    from app.main import AskResponse
+
+    reply = AskResponse.model_validate(Answer("a", [], None, False, passages=(passage("x"),)), from_attributes=True)
+    assert "passages" not in reply.model_dump()

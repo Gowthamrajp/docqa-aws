@@ -1,0 +1,52 @@
+# Claude Code reviews each pull request with the rules in .github/ai-review.md, comments on the lines, and fails the check
+# on a blocking finding. Turn it on: add the secret CLAUDE_CODE_OAUTH_TOKEN (made by `claude setup-token`) or
+# ANTHROPIC_API_KEY, then set the repository variable AI_REVIEW to "on".
+name: AI review
+
+on:
+  pull_request: # never pull_request_target: that one runs with secrets on code from strangers
+    types: [opened, synchronize, ready_for_review, reopened]
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true # a new push makes the review of the old one pointless
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    if: >-
+      vars.AI_REVIEW == 'on' && !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # it can't push
+      pull-requests: write # to comment
+    steps:
+      # The branch being merged into, so a pull request can't rewrite the rules it's reviewed by.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+      - uses: anthropics/claude-code-action@v1
+        id: claude
+        with:
+          github_token: ${{ github.token }} # so Anthropic's GitHub App isn't needed
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            Review pull request ${{ github.event.pull_request.number }} in ${{ github.repository }}.
+            Follow .github/ai-review.md exactly. The working folder holds the branch it will be merged into; see the
+            change itself with `gh pr diff ${{ github.event.pull_request.number }}`.
+            Comment on the lines, then return every finding as structured output.
+          claude_args: |
+            --model claude-opus-5-5
+            --max-turns 30
+            --allowedTools "Read,Grep,Glob,mcp__github_inline_comment__create_inline_comment,Bash(gh pr diff:*),Bash(gh pr view:*)"
+            --json-schema '{"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","file","line","problem"],"properties":{"severity":{"enum":["blocking","note"]},"file":{"type":"string"},"line":{"type":"integer"},"problem":{"type":"string"}}}}}}'
+      - name: Fail on a blocking finding
+        if: always()
+        env:
+          REVIEW: ${{ steps.claude.outputs.structured_output }} # through env, never pasted into the script
+        run: python3 scripts/review_verdict.py | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"

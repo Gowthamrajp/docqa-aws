@@ -1,11 +1,9 @@
-# Day 1 checks. No AWS credentials: synth runs without an account. Build day 18 adds the OIDC role, cdk diff,
-# the eval gate and an approval before deploy.
+# Every pull request, and again before each deployment (deploy.yml calls this file). Nothing here needs AWS or a secret.
 name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
@@ -19,11 +17,51 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: requirements-dev.txt
+          cache-dependency-path: requirements*.txt
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest -q
+
+  # The golden questions and the attacks, with stand-ins for the models. It proves the parts still work together: a broken
+  # search, a skipped check or a weaker rule fails here. How good the real answers are is measured in deploy.yml.
+  eval-gate:
+    runs-on: ubuntu-latest
+    env:
+      MODELS: offline
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: python -m eval.run --gate | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash # with pipefail, so a failed gate fails the step
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: eval-offline
+          path: eval/results/
+
+  page:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: playwright install --with-deps chromium
+      - run: pytest -q e2e --tracing retain-on-failure
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: page-traces
+          path: test-results/
 
   infra:
     runs-on: ubuntu-latest
