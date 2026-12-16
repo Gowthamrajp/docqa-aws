@@ -100,6 +100,18 @@ def test_only_main_is_deployed_and_never_twice_at_once() -> None:
     assert DEPLOY["concurrency"].get("cancel-in-progress", False) is False
 
 
+def test_a_merge_never_spends_money_or_touches_aws() -> None:
+    """Scoring is a choice made each time, and it's on unless someone switches it off."""
+    assert DEPLOY["jobs"]["live-eval"]["if"].startswith("github.event_name == 'workflow_dispatch' && ")
+    assert DEPLOY["on"]["workflow_dispatch"]["inputs"]["score"]["default"] is True
+
+
+def test_a_version_that_was_not_scored_says_so_where_it_is_approved() -> None:
+    steps = DEPLOY["jobs"]["live-eval"]["steps"]
+    assert [s["if"] for s in steps if "eval.run" in s.get("run", "")] == ["inputs.score"]
+    assert [s["if"] for s in steps if "NOT scored" in s.get("run", "")] == ["${{ !inputs.score }}"]
+
+
 def test_nothing_is_deployed_before_the_checks_the_scores_and_the_approval() -> None:
     jobs = DEPLOY["jobs"]
     assert jobs["checks"]["uses"] == "./.github/workflows/ci.yml"

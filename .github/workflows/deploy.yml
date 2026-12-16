@@ -1,4 +1,6 @@
-# main -> all the checks -> real models on the golden set -> what would change on AWS -> a person approves -> deploy.
+# A merge to main runs the checks, which are free. Deploying starts by hand, because scoring the real answers costs money:
+# Actions > Deploy > Run workflow
+#   all the checks -> real models on the golden set -> what would change on AWS -> a person approves -> deploy
 #
 # Off until the AWS side exists. To turn it on:
 #   1. Deploy docqa-dev once by hand (README). The scores are measured with the guardrail that it creates.
@@ -17,6 +19,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      score:
+        description: Score the real answers first (about $1 to $2 of Claude on Bedrock)
+        type: boolean
+        default: true
 
 concurrency:
   group: deploy-dev # one at a time, and never stop one halfway
@@ -30,7 +37,7 @@ jobs:
 
   live-eval:
     needs: checks
-    if: vars.AWS_CHECK_ROLE_ARN != ''
+    if: github.event_name == 'workflow_dispatch' && vars.AWS_CHECK_ROLE_ARN != ''
     runs-on: ubuntu-latest
     environment: dev-check
     services:
@@ -75,11 +82,15 @@ jobs:
           aws cloudformation get-template --stack-name docqa-dev --query TemplateBody --output json > infra/deployed.json
       # The real models and the real guardrail, with the database on this machine.
       - name: Answer the golden questions with the real models
+        if: inputs.score
         shell: bash
         env:
           MODELS: bedrock
           TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
         run: python -m eval.run --gate | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Say so when the answers were not scored
+        if: ${{ !inputs.score }}
+        run: echo "**The answers of this version were NOT scored.** Approve it only if it can't change them." >> "$GITHUB_STEP_SUMMARY"
       - name: Show what would change on AWS
         shell: bash
         working-directory: infra

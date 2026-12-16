@@ -5,10 +5,11 @@ slow, and a chatbot that guesses is worse than none. This service answers questi
 citations to the exact page and section, and says "the documents don't say" instead of guessing. It runs on AWS
 serverless services, deployed from code.
 
-**Status: in progress, nothing deployed yet.** Everything from a PDF to a checked answer works on one machine and is tested:
-two kinds of search, citations, guardrails, and an evaluation with RAGAS that can fail a build. The AWS side (Lambda, Aurora,
-the Bedrock guardrail, the roles) is written and tested in CDK. **No quality number exists yet**: that needs the real models.
-Next: the first deploy and the first scored run, then automatic ingestion.
+**Status: in progress.** Everything from a PDF to a checked answer works on one machine and is tested: two kinds of search,
+citations, guardrails, and an evaluation with RAGAS that can fail a build. On 16 Dec 2026 the AWS side was deployed for the first
+time with CDK: the API, the Aurora database and the Bedrock guardrail work. `/ask` doesn't answer there yet, because AWS hasn't
+opened Bedrock's models for the account. So **no quality number exists yet**. Next: the first scored run, then automatic
+ingestion.
 
 ## See it in two minutes
 
@@ -74,15 +75,16 @@ the parts work together.
 ```mermaid
 flowchart LR
   PR[Pull request] --> T[ruff, pytest, Jest, cdk-nag] & E[offline scores and attacks] & B[page in a browser] & A[AI review]
-  T & E & B & A --> M[a person merges] --> AG[checks again] --> L[real models on the golden set, cdk diff]
+  T & E & B & A --> M[a person merges] --> AG[checks again]
+  AG -. started by hand .-> L[real models on the golden set, cdk diff]
   L --> H{a person approves} --> D[cdk deploy] --> K[smoke test]
 ```
 
 [ci.yml](.github/workflows/ci.yml) needs no secret. [ai-review.yml](.github/workflows/ai-review.yml) lets Claude Code comment on
 the change with the rules in [ai-review.md](.github/ai-review.md); only findings on a short list fail the check.
-[deploy.yml](.github/workflows/deploy.yml) signs in to AWS without a stored key. The last two are off until their secret and
-roles exist; the first lines of each file say how to turn them on. The promises are tested in
-[tests/test_pipeline.py](tests/test_pipeline.py). None of the three has run on GitHub yet.
+[deploy.yml](.github/workflows/deploy.yml) signs in to AWS without a stored key. It deploys only when someone starts it, because
+scoring the real answers costs an estimated $1 to $2. The first lines of each file say how to turn it on. The promises are
+tested in [tests/test_pipeline.py](tests/test_pipeline.py).
 
 ## Where it's going
 
@@ -160,11 +162,15 @@ npx cdk synth -q
 ## Deploy
 
 **Before the first time.** You need an AWS account with MFA and a working payment method, an admin user in IAM Identity
-Center, a budget alert, and the AWS CLI v2. Then:
+Center, a budget alert, and the AWS CLI v2. An account with an address in India must also finish
+[customer verification](https://docs.aws.amazon.com/accounts/latest/reference/managing-accounts-india.html). Then:
 
 1. Run `aws configure sso`. Name the profile `docqa` and enter `ap-south-1` (Mumbai) as its default region.
-2. In the Bedrock console, in Mumbai, open Claude Haiku 5.5 from the model catalog and send it one message. The first
-   use in an account accepts the model's terms. The Lambda isn't allowed to do that, so without this step `/ask` fails.
+2. In the Bedrock console, in Mumbai, open Claude Haiku 5.5 from the model catalog, submit the use case form and send it one
+   message. The first use in an account accepts the model's terms. The Lambda isn't allowed to do that, so without this step
+   `/ask` fails. Do the same for Claude Sonnet 5.5, which scores the answers.
+   "Error 002: Access to Bedrock models is not allowed for this account" isn't about permissions or code. AWS has closed Bedrock
+   for the whole account. Check the payment method and the customer verification, then open a case with AWS Support.
 
 **Deploy**, from `infra/`:
 

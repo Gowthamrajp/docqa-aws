@@ -63,8 +63,11 @@ def save_texts(db: PostgresDatabase, workspace: str, *texts: str, strategy: str 
 def test_hybrid_search_finds_an_exact_code_that_the_vectors_cannot_tell_apart(db: PostgresDatabase) -> None:
     codes = [f"Error E{n} means something." for n in range(101, 130)]
     save_texts(db, "w", *codes)
-    where = {"workspace_id": "w", "strategy": "fixed", "vector": direction(1), "k": 1}
-    assert hybrid_search(db, question="What is E117?", **where)[0].text == "Error E117 means something."
+    # Among the first two, not always first. These 29 are equally near, and only 20 of them enter the merge. If the
+    # vector index leaves E117 out (4% of tries), it has one first place, by words, and ties with the one by vector.
+    where = {"workspace_id": "w", "strategy": "fixed", "vector": direction(1), "k": 2}
+    found = [p.text for p in hybrid_search(db, question="What is E117?", **where)]
+    assert "Error E117 means something." in found
 
 
 def test_hybrid_search_stays_inside_the_workspace_and_strategy(db: PostgresDatabase) -> None:

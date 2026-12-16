@@ -178,6 +178,9 @@ def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
 
     settings = get_settings()
+    limits = json.loads((HERE / "thresholds.json").read_text())[settings.models]
+    if args.gate and not limits:  # before the run, because a real one costs money
+        sys.exit(f"No thresholds for {settings.models} yet. Run without --gate, then set them from that result.")
     embedder = embedder_for(settings)
     judge = None if settings.models == "offline" else bedrock_judge(settings, embedder)
     setup = {"strategy": args.strategy, "search": args.search, "k": args.k}
@@ -196,9 +199,6 @@ def main() -> None:
             print(f"  wrong: {r['id']}  {r['answer'][:110]}")
 
     if args.gate:
-        limits = json.loads((HERE / "thresholds.json").read_text())[settings.models]
-        if not limits:
-            sys.exit(f"No thresholds for {settings.models} yet. Run without --gate, then set them from that result.")
         missed = below(report["summary"], limits)
         print("GATE FAILED\n  " + "\n  ".join(missed) if missed else "gate passed")
         sys.exit(1 if missed else 0)
