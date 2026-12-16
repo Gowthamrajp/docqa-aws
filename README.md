@@ -123,6 +123,7 @@ Textract, reranking, Cognito.
 | `.github/` | The three workflows and the rules for the AI review |
 | `scripts/build_lambda.py` | Builds the Lambda package with Linux arm64 wheels; no Docker needed |
 | `scripts/aws_env.py`, `ask.py` | Point a terminal at the stack on AWS, and ask it a question with a signed request |
+| `scripts/express_db.py` | The database for an account on AWS's Free plan, which CDK can't make |
 | `infra/lib/docqa-stack.ts` | The API, its routes and its role; `docqa-app.ts` adds the stage, the tags and cdk-nag |
 | `infra/lib/database.ts`, `storage.ts`, `bedrock.ts` | Aurora and its network, the documents bucket, the model permissions |
 | `infra/lib/guardrail.ts`, `github-roles.ts` | The Bedrock guardrail, and how GitHub gets into AWS without a key |
@@ -194,6 +195,20 @@ npx cdk deploy
 ```
 
 The first line points the terminal at AWS instead of the local database. Open a new terminal to go back to local.
+
+**On an account with AWS's Free plan**, the standard database is refused, and AWS may keep the account in one region. Sign in
+to it, set `$env:AWS_REGION` to `ap-southeast-2` (Sydney), and make the database with a script ([why](DECISIONS.md)):
+
+```powershell
+.venv\Scripts\python -m scripts.express_db create
+cd infra
+npx cdk bootstrap -c region=ap-southeast-2 -c database=express
+npx cdk deploy -c region=ap-southeast-2 -c database=express
+cd ..
+.venv\Scripts\python -m scripts.express_db login
+```
+
+Then fill it and ask, as above. After `cdk destroy` with the same two settings, `scripts.express_db delete` removes the database.
 
 **Delete it** with `npx cdk destroy`, from `infra/`. For a dev stack that removes the database and every uploaded file. A
 second stage is `npx cdk deploy -c stage=prod`, and that one keeps its data.

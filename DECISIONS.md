@@ -340,3 +340,22 @@ processor had no AVX-512 and worked on all six that had it, so whether a job pas
 - **Changed the same day:** merges and deploys shared one lock, so the checks of a merge queued behind a deploy that was waiting for
   approval. Only deploys share it now. They still hold it until the approval is given or refused, so the list of changes that a
   person approves can't go out of date while it waits.
+
+### 32. A second home on AWS's Free plan, in Sydney (16 Dec 2026)
+
+The account in Mumbai was waiting for AWS to open Bedrock ("Error 002", see the README). A new account on the Free plan came with
+$100 of credit, and two limits. AWS keeps it in one region, Sydney. And it refuses the Aurora cluster that this project makes:
+the Free plan allows only an "express" one, and CloudFormation has no setting for that.
+
+- **Options:** upgrade that account to the Paid plan, which can't be undone; rewrite the app for another kind of database; let a
+  script make the express cluster and CDK the rest.
+- **Choice:** the script (`scripts/express_db.py`), used with `-c region=ap-southeast-2 -c database=express`. Without those two
+  settings nothing changes: Mumbai and the standard cluster stay the default.
+- **Why:** an express cluster speaks the Data API too, so the app and its SQL run on it unchanged. The whole move took one new
+  construct and one script.
+- **Better than before:** the admin of an express cluster has no password, so the app had to get its own login. It owns one
+  database and isn't the admin, which closes half of the gap in entry 17. It can still write; a read-only login comes with sign-in.
+- **Cost:** the database isn't part of the stack, so making and deleting it are separate commands. AWS picks its version (17.9
+  that day). It has a public address, which accepts only short-lived IAM tokens over TLS, where the standard cluster has no way in
+  at all. Nothing rotates the app's password. For these reasons `prod` refuses it. The plan also blocks Textract, so reading
+  scanned pages can't be built there, and GitHub still deploys only to Mumbai.

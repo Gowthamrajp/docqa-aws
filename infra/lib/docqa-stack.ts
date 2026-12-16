@@ -8,7 +8,8 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import { Construct } from 'constructs';
 import { CHAT_MODEL_ID, EMBEDDING_MODEL_ID, grantModels } from './bedrock';
-import { Database } from './database';
+import { AppDatabase, Database } from './database';
+import { ExpressDatabase } from './express-database';
 import { Guardrail } from './guardrail';
 import { pythonAppCode } from './python-asset';
 import { DocumentStore } from './storage';
@@ -16,6 +17,8 @@ import { DocumentStore } from './storage';
 export interface DocqaStackProps extends cdk.StackProps {
   /** Deployment stage, for example dev. Used in names and the STAGE variable. Only prod keeps its data when deleted. */
   readonly stage: string;
+  /** "standard" makes the database here. "express" uses the one that an account on AWS's Free plan is limited to. */
+  readonly database?: 'standard' | 'express';
 }
 
 /** The FastAPI app on an arm64 Lambda behind an API Gateway HTTP API, its Aurora database, and the documents bucket. */
@@ -32,7 +35,10 @@ export class DocqaStack extends cdk.Stack {
     const keepData = stage === 'prod';
 
     const documents = new DocumentStore(this, 'DocumentStore', { keepData });
-    const database = new Database(this, 'Database', { keepData });
+    const database: AppDatabase =
+      props.database === 'express'
+        ? new ExpressDatabase(this, 'Database', { stage })
+        : new Database(this, 'Database', { keepData });
     const guardrail = new Guardrail(this, 'Guardrail', { stage });
 
     // Our own log group, so retention is set; logs of a dev stack go with the stack.
@@ -48,7 +54,7 @@ export class DocqaStack extends cdk.Stack {
       description: `docqa ${stage} API function`,
     });
     fnLogs.grantWrite(role); // logs:CreateLogStream and logs:PutLogEvents on this log group only
-    database.cluster.grantDataApiAccess(role); // SQL on this cluster, and reading its secret
+    database.grantDataApiAccess(role);
     grantModels(role);
     guardrail.grantApply(role);
 
@@ -65,7 +71,7 @@ export class DocqaStack extends cdk.Stack {
       applicationLogLevelV2: lambda.ApplicationLogLevel.INFO, // Lambda drops the app's info lines without this
       environment: {
         STAGE: stage,
-        DB_CLUSTER_ARN: database.cluster.clusterArn,
+        DB_CLUSTER_ARN: database.clusterArn,
         DB_SECRET_ARN: database.secretArn, // where the login is, not the login itself
         DB_NAME: Database.NAME,
         CHAT_MODEL_ID,
@@ -128,7 +134,7 @@ export class DocqaStack extends cdk.Stack {
 
     // scripts/aws_env.py reads these by name.
     new cdk.CfnOutput(this, 'ApiUrl', { value: apiStage.url, description: 'Base URL; try <ApiUrl>health' });
-    new cdk.CfnOutput(this, 'DbClusterArn', { value: database.cluster.clusterArn });
+    new cdk.CfnOutput(this, 'DbClusterArn', { value: database.clusterArn });
     new cdk.CfnOutput(this, 'DbSecretArn', { value: database.secretArn, description: 'Where the login is kept' });
     new cdk.CfnOutput(this, 'DocumentsBucket', { value: documents.bucket.bucketName });
     new cdk.CfnOutput(this, 'GuardrailId', { value: guardrail.id });

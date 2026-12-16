@@ -331,3 +331,46 @@ describe('stage context', () => {
     expect(() => configureApp(newApp({ stage: 'Prod_1' }))).toThrow(/stage must be/);
   });
 });
+
+describe('on an account with the Free plan', () => {
+  const app = newApp({ region: 'ap-southeast-2', database: 'express' });
+  const stack = configureApp(app);
+  const template = Template.fromStack(stack);
+
+  test('goes to Sydney, and only when asked', () => {
+    expect(stack.region).toBe('ap-southeast-2');
+    expect(() => configureApp(newApp({ region: 'us-east-1' }))).toThrow(/region must be one of/);
+  });
+
+  test('makes no cluster and no network, because that plan refuses them', () => {
+    for (const type of ['AWS::RDS::DBCluster', 'AWS::RDS::DBInstance', 'AWS::EC2::VPC', 'AWS::EC2::SecurityGroup']) {
+      template.resourceCountIs(type, 0);
+    }
+  });
+
+  test('uses the cluster that scripts/express_db.py makes, under the same name', () => {
+    const script = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'express_db.py'), 'utf8');
+    expect(script).toContain('f"docqa-{stage}-express"');
+    const [fn] = Object.values(template.findResources('AWS::Lambda::Function', {
+      Properties: { Handler: 'app.handler.handler' },
+    }));
+    expect(JSON.stringify(fn.Properties.Environment.Variables.DB_CLUSTER_ARN)).toContain(':cluster:docqa-dev-express');
+  });
+
+  test('gives the app its own login instead of the admin, and still nothing by wildcard', () => {
+    template.hasResourceProperties('AWS::SecretsManager::Secret', {
+      GenerateSecretString: Match.objectLike({ SecretStringTemplate: '{"username":"docqa_app"}' }),
+    });
+    const [policy] = Object.values(template.findResources('AWS::IAM::Policy'));
+    const statements: { Action: string | string[] }[] = policy.Properties.PolicyDocument.Statement;
+    const services = new Set(statements.flatMap((s) => [s.Action].flat()).map((action) => action.split(':')[0]));
+    expect([...services].sort()).toEqual(['bedrock', 'logs', 'rds-data', 'secretsmanager']);
+    expect(JSON.stringify(statements)).not.toContain('*');
+  });
+
+  test('passes cdk-nag, and is refused for prod, whose data has to outlive a trial', () => {
+    expect(() => app.synth()).not.toThrow();
+    expect(() => configureApp(newApp({ database: 'express', stage: 'prod' }))).toThrow(/use the standard one/);
+    expect(() => configureApp(newApp({ database: 'expres' }))).toThrow(/standard or express/);
+  });
+});
