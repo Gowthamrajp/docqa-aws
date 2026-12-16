@@ -324,3 +324,13 @@ processor had no AVX-512 and worked on all six that had it, so whether a job pas
 - **Why:** a check that fails by luck teaches people to ignore it. And the pipeline now tests on PostgreSQL 17, which is what runs
   on AWS. The bundled one is 16.
 - **Cost:** about 15 seconds a job, and a PC and the pipeline no longer use the same version.
+
+### 31. A merge runs the checks, a person starts the deploy (16 Dec 2026)
+
+- **Options:** score and deploy every merge; only merges that change code; only when someone starts it.
+- **Choice:** only when someone starts it. The scores are on by default and can be switched off for one run. The page where the
+  deploy is approved then says in bold that this version wasn't scored.
+- **Why:** one scored run costs an estimated $1 to $2, nearly all of it for the judge. This is one person's project, and most
+  merges don't need to reach AWS the same hour.
+- **Cost:** what runs on AWS can be older than `main`. And the switch can be misused. It's there for changes that can't alter an
+  answer, such as a log setting, and for a day when the models are unavailable.

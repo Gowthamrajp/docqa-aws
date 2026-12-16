@@ -21,7 +21,7 @@ from app.text import contains
 from eval import judge as judging
 from eval.corpus import build
 from eval.judge import Judge, JudgeError, bedrock_judge, search_scores
-from eval.run import HERE, below, evaluate, rows, says, summarise, table
+from eval.run import HERE, below, evaluate, main, rows, says, summarise, table
 
 SETUP = {"strategy": "section", "search": "hybrid", "k": 5}
 LIMITS = json.loads((HERE / "thresholds.json").read_text())["offline"]
@@ -208,3 +208,12 @@ def test_the_passages_the_model_read_stay_inside() -> None:
 
     reply = AskResponse.model_validate(Answer("a", [], None, False, passages=(passage("x"),)), from_attributes=True)
     assert "passages" not in reply.model_dump()
+
+
+def test_a_gate_without_limits_stops_before_it_spends_anything(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.argv", ["eval.run", "--gate"])
+    monkeypatch.setattr("eval.run.get_settings", lambda: Settings(models="bedrock"))
+    monkeypatch.setattr("eval.run.embedder_for", lambda _: pytest.fail("it started the run"))
+    monkeypatch.setattr("eval.run.Path.read_text", lambda *_, **__: '{"bedrock": {}}')
+    with pytest.raises(SystemExit, match="No thresholds for bedrock yet"):
+        main()
