@@ -312,3 +312,15 @@ up when the evaluation ran twice on one database, and a missing setting in the r
 
 **What it cost:** about half an hour of an agent's time, and a person reading every finding. **What it changes:** a new check now
 also gets a test for what it must leave alone.
+
+### 30. The pipeline's database is a container (16 Dec 2026)
+
+The first run on GitHub failed in two of four jobs: PostgreSQL closed the connection during the first migration. The third job
+that uses a database passed with the same code. Eight test runs showed why. The bundled PostgreSQL crashed on both machines whose
+processor had no AVX-512 and worked on all six that had it, so whether a job passed depended on the machine it got.
+
+- **Options:** run failed jobs again; pin an older package; the official pgvector container.
+- **Choice:** the container, at the same major version as Aurora. The bundled one stays for a PC, where nothing has to be installed.
+- **Why:** a check that fails by luck teaches people to ignore it. And the pipeline now tests on PostgreSQL 17, which is what runs
+  on AWS. The bundled one is 16.
+- **Cost:** about 15 seconds a job, and a PC and the pipeline no longer use the same version.

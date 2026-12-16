@@ -73,6 +73,15 @@ def test_every_check_runs_on_a_pull_request_without_aws_or_secrets() -> None:
     assert "npx cdk synth -q" in commands(jobs["infra"])
 
 
+def test_the_pipeline_tests_on_the_database_version_that_runs_on_aws() -> None:
+    """And never on the bundled one, which crashes on half of GitHub's machines."""
+    aurora = re.search(r"AuroraPostgresEngineVersion\.VER_(\d+)_", (ROOT / "infra/lib/database.ts").read_text("utf-8"))
+    jobs = [CI["jobs"][name] for name in ("python", "eval-gate", "page")] + [DEPLOY["jobs"]["live-eval"]]
+    for job in jobs:
+        assert job["services"]["postgres"]["image"].endswith(f"-pg{aurora[1]}")
+        assert "TEST_DATABASE_URL" in str(job)
+
+
 def test_a_gate_behind_a_pipe_still_fails_the_step() -> None:
     """`command | tee file` succeeds whenever tee does. GitHub adds pipefail only when the step names bash."""
     for workflow in (CI, DEPLOY, REVIEW):

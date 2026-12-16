@@ -7,6 +7,7 @@ import pymupdf
 import pytest
 
 from app.db import PostgresDatabase
+from scripts.local_db import throwaway
 from scripts.migrate import migrate
 
 A4 = pymupdf.paper_rect("a4")
@@ -85,11 +86,8 @@ def policy_pdf_without_outline(tmp_path_factory: pytest.TempPathFactory) -> Path
 @pytest.fixture(scope="session")
 def database_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """A throwaway PostgreSQL with pgvector, so the tests run the same SQL that Aurora will."""
-    import pixeltable_pgserver
-
-    server = pixeltable_pgserver.get_server(tmp_path_factory.mktemp("pg"), cleanup_mode="delete")
-    yield server.get_uri()
-    server.cleanup()
+    with throwaway(tmp_path_factory.mktemp("pg")) as url:
+        yield url
 
 
 @pytest.fixture(scope="session")
