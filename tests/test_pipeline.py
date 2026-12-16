@@ -105,6 +105,11 @@ def test_only_main_is_deployed_and_never_twice_at_once() -> None:
     assert DEPLOY["on"]["push"] == {"branches": ["main"]}
     assert "pull_request" not in DEPLOY["on"]
     assert DEPLOY["concurrency"].get("cancel-in-progress", False) is False
+    assert DEPLOY["concurrency"]["group"].endswith("|| 'deploy-dev' }}")  # the same lock for every run started by hand
+
+
+def test_the_checks_of_a_merge_do_not_wait_for_someone_to_approve_a_deploy() -> None:
+    assert DEPLOY["concurrency"]["group"].startswith("${{ github.event_name == 'push' && github.run_id ")
 
 
 def test_a_merge_never_spends_money_or_touches_aws() -> None:

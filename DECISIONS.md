@@ -337,3 +337,6 @@ processor had no AVX-512 and worked on all six that had it, so whether a job pas
   merges don't need to reach AWS the same hour.
 - **Cost:** what runs on AWS can be older than `main`. And the switch can be misused. It's there for changes that can't alter an
   answer, such as a log setting, and for a day when the models are unavailable.
+- **Changed the same day:** merges and deploys shared one lock, so the checks of a merge queued behind a deploy that was waiting for
+  approval. Only deploys share it now. They still hold it until the approval is given or refused, so the list of changes that a
+  person approves can't go out of date while it waits.
