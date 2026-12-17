@@ -203,6 +203,14 @@ def test_an_expected_figure_may_have_a_comma_or_a_percent_sign() -> None:
     assert says("He pays 20% of every claim.", "20 percent")
 
 
+def test_a_right_number_counts_in_digits_and_in_words():
+    golden = {case["id"]: case for case in rows("golden.jsonl")}
+    options = golden["s09"]["expected"][0].split("|")
+    for answer in ("50% of the premium.", "50 percent of the premium.", "Fifty percent of the premium."):
+        assert any(says(answer, option) for option in options), answer
+    assert not any(says("Twenty percent of the premium.", option) for option in options)
+
+
 @pytest.mark.parametrize(
     ("case", "wrong"),
     [
