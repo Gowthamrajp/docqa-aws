@@ -115,6 +115,13 @@ def test_a_service_that_is_down_is_called_busy_and_not_an_error_in_the_question(
         gemini.gemini_embeddings(SETTINGS).embed_query("Hello")
 
 
+def test_in_a_hurry_a_used_up_limit_is_not_waited_for(google: Serve) -> None:
+    _, asked = google(429, {"error": {"code": 429, "message": "1000 a day", "status": "RESOURCE_EXHAUSTED"}})
+    with pytest.raises(ModelRateLimitError):
+        gemini.gemini_embeddings(replace(SETTINGS, answer_seconds=22)).embed_query("Hello")
+    assert len(asked) == 1
+
+
 def test_a_connection_that_keeps_dropping_is_called_busy_too(google: Serve) -> None:
     url, _ = google(200, candidate("STOP", {"text": "ready"}), drops=9)
     with pytest.raises(MODEL_BUSY):

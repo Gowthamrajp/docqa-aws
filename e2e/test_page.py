@@ -25,7 +25,7 @@ def test_an_attack_is_turned_away(ask_page: AskPage) -> None:
     expect(ask_page.answer).to_have_text("I can only answer questions about the documents.")
 
 
-def test_the_old_answer_is_gone_while_the_next_one_is_coming(ask_page: AskPage) -> None:
+def test_a_sign_shows_that_the_next_answer_is_coming_and_the_old_one_is_gone(ask_page: AskPage) -> None:
     ask_page.ask("How many weeks of paid leave does the birth mother get?")
     expect(ask_page.answer).to_be_visible()
 
@@ -34,9 +34,27 @@ def test_the_old_answer_is_gone_while_the_next_one_is_coming(ask_page: AskPage) 
     ask_page.ask("What is the notice period after probation?")
     expect(ask_page.answer).to_be_hidden()
     expect(ask_page.button).to_be_disabled()  # a second click would pay for the same question twice
+    expect(ask_page.page.get_by_role("status")).to_contain_text("Reading the documents")
     waiting[0].continue_()
     expect(ask_page.answer).to_contain_text("notice period")
+    expect(ask_page.page.get_by_role("status")).to_be_hidden()
     expect(ask_page.button).to_be_enabled()
+
+
+def test_an_answer_found_by_words_alone_says_so(ask_page: AskPage) -> None:
+    note = ask_page.page.get_by_text("search by meaning is used up")
+
+    def by_words(route: Route) -> None:
+        reply = route.fetch()
+        route.fulfill(response=reply, json={**reply.json(), "words_only": True})
+
+    ask_page.page.route("**/ask", by_words)
+    ask_page.ask("How many weeks of paid leave does the birth mother get?")
+    expect(note).to_be_visible()
+    ask_page.page.unroute("**/ask")
+    ask_page.ask("What is the notice period after probation?")
+    expect(ask_page.answer).to_contain_text("notice period")
+    expect(note).to_have_count(0)
 
 
 def test_a_busy_service_says_what_to_do_and_keeps_the_question(ask_page: AskPage) -> None:

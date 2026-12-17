@@ -125,9 +125,12 @@ def gemini_embeddings(settings: Settings) -> GeminiEmbeddings:
     from google import genai
 
     attempts, timeout = _patience(settings)
+    retry: dict[str, Any] = {"attempts": attempts}
+    if settings.answer_seconds:  # a used-up limit (429) isn't worth seconds of waiting: the app searches by words then
+        retry["http_status_codes"] = [408, 500, 502, 503, 504, 529]
     options = {
         "timeout": timeout * 1000,
-        "retry_options": {"attempts": attempts},
+        "retry_options": retry,
         "client_args": {"transport": Reconnecting()},
     }
     return GeminiEmbeddings(genai.Client(api_key=api_key(), http_options=options), settings.embedding_model_id)

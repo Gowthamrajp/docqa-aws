@@ -1,7 +1,7 @@
 from app.db import PostgresDatabase
 from app.documents import Block, Chunk, Extraction
 from app.embed import DIMENSIONS
-from app.store import EmbeddedChunk, find_document, hybrid_search, locate, save_document, search
+from app.store import EmbeddedChunk, find_document, hybrid_search, locate, save_document, search, word_search
 
 
 def direction(*weights: float) -> list[float]:
@@ -70,6 +70,33 @@ def test_hybrid_search_finds_an_exact_code_that_the_vectors_cannot_tell_apart(db
     assert "Error E117 means something." in found
 
 
+def test_hybrid_search_keeps_the_nearest_chunk_even_if_it_shares_no_word(db: PostgresDatabase) -> None:
+    """Asked on the public page: "can i claim the health insurance for being admitted for 6hrs?" It was refused."""
+    rule = "We pay for a stay of at least 24 hours."
+    others = [f"To claim on your health insurance, send form {n}." for n in range(10)]
+    chunks = [Chunk("section", 1, 1, "S", "text", text) for text in (rule, *others)]
+    vectors = [direction(1), *[direction(1, 1 + n / 10) for n in range(10)]]  # the rule is nearest, the others follow
+    save_document(
+        db,
+        workspace_id="w",
+        sha256="a",
+        source="d.pdf",
+        document=Extraction("Doc", 1, [Block(1, "S", "text", "x")]),
+        chunks=[EmbeddedChunk(c, v, 5) for c, v in zip(chunks, vectors, strict=True)],
+    )
+    question = "can i claim the health insurance for being admitted for 6hrs?"
+    found = hybrid_search(db, workspace_id="w", strategy="section", question=question, vector=direction(1), k=5)
+    assert rule in [p.text for p in found]
+
+
+def test_the_neighbours_of_the_nearest_chunk_come_along(db: PostgresDatabase) -> None:
+    """An exception often has the next heading: a stay needs 24 hours, except for day care."""
+    save(db, "w", [direction(0, 1), direction(0, 1), direction(1), direction(0, 1), direction(0, 1)])
+    where = {"workspace_id": "w", "strategy": "fixed", "question": "xyzzy", "vector": direction(1)}
+    assert [p.text for p in hybrid_search(db, k=1, **where)] == ["chunk 2", "chunk 1", "chunk 3"]
+    assert len(hybrid_search(db, k=5, **where)) == 5  # none of them twice
+
+
 def test_hybrid_search_stays_inside_the_workspace_and_strategy(db: PostgresDatabase) -> None:
     save_texts(db, "theirs", "The secret premium is high.")
     save_texts(db, "mine", "The premium is low.", strategy="section")
@@ -78,6 +105,15 @@ def test_hybrid_search_stays_inside_the_workspace_and_strategy(db: PostgresDatab
     assert [p.text for p in hybrid_search(db, workspace_id="mine", strategy="section", **where)] == [
         "The premium is low."
     ]
+
+
+def test_word_search_needs_no_vector_and_stays_inside_the_workspace_and_strategy(db: PostgresDatabase) -> None:
+    save_texts(db, "theirs", "The secret premium is high.")
+    save_texts(db, "mine", "The premium is low.", "Claims close in May.", strategy="section")
+    where = {"question": "What is the premium?", "k": 5}
+    assert word_search(db, workspace_id="mine", strategy="fixed", **where) == []
+    found = word_search(db, workspace_id="mine", strategy="section", **where)
+    assert [(p.text, p.distance) for p in found] == [("The premium is low.", None)]
 
 
 def test_hybrid_search_still_works_when_no_word_matches(db: PostgresDatabase) -> None:

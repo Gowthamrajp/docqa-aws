@@ -433,3 +433,51 @@ CloudFront addresses only after its support team has checked the account, and th
 - **Better than before:** one door instead of two, a limit on requests a second that costs nothing, and no hash of each question.
 - **Cost:** the list says who an address was given to. That is nearly always where it's used, but CloudFront's own list would be
   more exact, and a VPN gets past both. The list has to be renewed by hand, and every page view reaches the Lambda.
+
+### 37. A question in everyday words (17 Dec 2026)
+
+The first person to try the public page asked "can i claim the health insurance for being admitted for 6hrs?" and was told that the
+documents don't say. They do: a stay needs 24 hours, except for 141 day care procedures. The 40 golden questions had hidden this,
+because they use the documents' own words.
+
+- **What went wrong:** the search, not the model. By meaning, the right section was 1st. The word search didn't have it at all,
+  because it shares no word with the question. Adding up the ranks put it 12th, behind sections that were in both lists but high in
+  neither, and the model reads 5.
+- **How it's measured:** `python -m eval.search` asks only the search. `eval/everyday.jsonl` has 24 questions the way people type
+  them ("can i claim for specs", where the policy says "glasses").
+- **Options tried:** 8 or 10 sections in place of 5, and a smaller constant in the fusion. Neither found the section for this
+  question. Search by meaning alone found it, but it can't tell one error code from the next (entry 19).
+- **Choice, part 1:** the first two of each list always get in. The ranks decide the rest.
+- **Choice, part 2:** the first version then answered "No", which was half wrong: the exception is in the next section, and the
+  model hadn't seen it. So the sections before and after the nearest one come along, and the prompt asks for the rule and its exception.
+
+| Section chunks, hybrid search, Gemini's vectors | Golden questions | Everyday questions |
+|---|---|---|
+| ranks alone | 30 of 30 | 20 of 24 |
+| first two of each list, plus the neighbours | 30 of 30 | 24 of 24 |
+
+- **Cost:** up to two more sections for the model to read. One after the other is a guess about how documents are written: an exception
+  ten pages away is still missed.
+- **What the numbers don't say:** the 24 questions were written by the same hand as the fix, about three short documents. Searching
+  by meaning alone, or in fixed chunks, also finds all 24 there. Longer documents have to show which setup is really better.
+
+### 38. The page keeps answering when the free search runs out (17 Dec 2026)
+
+On its first day the public page stopped answering: "The model is busy". The model wasn't. Google's free API turns 1,000 texts a day
+into vectors, and testing had used them up, for the page too, because both share one allowance. A scored run takes about 160 of
+them (40 questions, and 4 texts for each of the 30 answers that the judge compares), and the search check took 54 each time.
+
+- **Options:** a second Google project for testing (a way around a free limit, so no); paying for vectors; fixed chunks and word search
+  all the time; or word search only when there is nothing else.
+- **Choice:** the last one. When Google says the limit is used up, the app searches by words alone. The answer carries `words_only`,
+  and the page says under it what that means. Citations, number checks and refusals work as before.
+- **Which chunks:** the fixed ones, whatever was asked for. They are longer, so a question in other words still hits something.
+
+| Words alone, 5 chunks | Golden questions | Everyday questions |
+|---|---|---|
+| section chunks | 30 of 30 | 14 of 24 |
+| fixed chunks | 30 of 30 | 23 of 24 |
+
+- **Never in a scored run:** there, the app stops and says "not scored". Otherwise the table would name a search that didn't run.
+- **So that it happens less:** the search check keeps the vectors of its 54 questions, and the judge keeps the ones it has seen.
+- **Cost:** in three short documents, five long chunks are a large part of everything. On long documents words alone will do worse.

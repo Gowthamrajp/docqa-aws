@@ -25,7 +25,7 @@ from app.documents import Search, Strategy
 from app.embed import Embedder
 from app.guardrails import CUT, Guard, mask_ids
 from app.settings import Settings
-from app.store import Passage, hybrid_search, locate, search
+from app.store import Passage, hybrid_search, locate, search, word_search
 from app.text import contains, numbers, plain
 
 MAX_ATTEMPTS = 2  # the first answer and one repair
@@ -47,6 +47,7 @@ You answer questions about documents. Use only the numbered blocks in the user's
 
 Reply by calling submit_answer:
 - Answer in plain sentences, as briefly as the question allows.
+- If it depends on a condition, or a block gives an exception, say both the rule and the exception.
 - Cite every block you rely on. For each one, copy a quote from that block, word for word and in one continuous \
 piece. From a table, copy the whole row.
 - Write numbers the way the quote writes them. Don't calculate new ones.
@@ -91,6 +92,7 @@ class Answer:
     refused: bool
     reason: Reason | None = None  # why it was refused
     passages: tuple[Passage, ...] = ()  # what the model read; for the evaluation, never sent to the caller
+    words_only: bool = False  # the search by meaning was used up, so the right section is easier to miss
 
 
 class State(TypedDict, total=False):
@@ -102,6 +104,7 @@ class State(TypedDict, total=False):
     k: int
     # Filled in along the way
     passages: list[Passage]
+    words_only: bool
     messages: Annotated[list[AnyMessage], add_messages]  # only ever added to
     attempts: int
     draft: submit_answer | None
@@ -111,7 +114,9 @@ class State(TypedDict, total=False):
     result: Answer
 
 
-def build_graph(db: Database, embedder: Embedder, chat: BaseChatModel, guard: Guard) -> Any:
+def build_graph(
+    db: Database, embedder: Embedder, chat: BaseChatModel, guard: Guard, *, words_if_used_up: bool = False
+) -> Any:
     model = chat.bind_tools([submit_answer], tool_choice=tool_choice_for(chat))
 
     def screen(state: State) -> State:
@@ -119,20 +124,25 @@ def build_graph(db: Database, embedder: Embedder, chat: BaseChatModel, guard: Gu
         return {"question": verdict.text} if verdict.allowed else {"reason": "blocked"}
 
     def retrieve(state: State) -> State:
-        vector = embedder.embed_query(state["question"])
-        where = {
-            "workspace_id": state["workspace_id"],
-            "strategy": state["strategy"],
-            "vector": vector,
-            "k": state["k"],
-        }
-        if state["search"] == "hybrid":
-            passages = hybrid_search(db, question=state["question"], **where)
+        question = state["question"]
+        where = {"workspace_id": state["workspace_id"], "strategy": state["strategy"], "k": state["k"]}
+        try:
+            vector = embedder.embed_query(question)
+        except ModelRateLimitError:
+            if not words_if_used_up:
+                raise
+            vector = None
+        if vector is None:
+            # Whatever chunks were asked for: the fixed ones are longer, so a question in other words still hits one. Of
+            # the 24 everyday questions they find 23, the sections 14.
+            passages = word_search(db, question=question, **where | {"strategy": "fixed"})
+        elif state["search"] == "hybrid":
+            passages = hybrid_search(db, question=question, vector=vector, **where)
         else:
-            passages = search(db, **where)
+            passages = search(db, vector=vector, **where)
         passages = guard.passages(passages)
         prompt = [SystemMessage(SYSTEM_PROMPT), HumanMessage(user_message(state["question"], passages))]
-        return {"passages": passages, "messages": prompt, "attempts": 0}
+        return {"passages": passages, "words_only": vector is None, "messages": prompt, "attempts": 0}
 
     def generate(state: State) -> State:
         return {"messages": [model.invoke(state["messages"])], "attempts": state["attempts"] + 1}
@@ -162,8 +172,8 @@ def build_graph(db: Database, embedder: Embedder, chat: BaseChatModel, guard: Gu
             if state["draft"] is None:
                 raise ModelOutputError("; ".join(state["problems"]))
             reason = "not_verified"
-        passages = tuple(state.get("passages", ()))
-        return {"result": Answer(MESSAGES[reason], [], None, refused=True, reason=reason, passages=passages)}
+        found = {"passages": tuple(state.get("passages", ())), "words_only": state.get("words_only", False)}
+        return {"result": Answer(MESSAGES[reason], [], None, refused=True, reason=reason, **found)}
 
     def finish(state: State) -> State:
         citations = []
@@ -171,8 +181,8 @@ def build_graph(db: Database, embedder: Embedder, chat: BaseChatModel, guard: Gu
             passage = state["passages"][c.block - 1]
             page, section = locate(db, passage, c.quote)
             citations.append(Citation(passage.document, page, section, mask_ids(c.quote)))
-        draft, passages = state["draft"], tuple(state["passages"])
-        return {"result": Answer(draft.answer, citations, draft.confidence, refused=False, passages=passages)}
+        draft, found = state["draft"], {"passages": tuple(state["passages"]), "words_only": state["words_only"]}
+        return {"result": Answer(draft.answer, citations, draft.confidence, refused=False, **found)}
 
     graph = StateGraph(State)
     for node in (screen, retrieve, generate, check, repair, verify, refuse, finish):

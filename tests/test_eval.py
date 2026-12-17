@@ -181,6 +181,23 @@ def test_a_document_is_turned_into_vectors_once(tmp_path: Path) -> None:
     assert "a claim" not in file.read_text("utf-8")
 
 
+def test_only_the_search_check_keeps_the_vectors_of_its_questions(tmp_path: Path) -> None:
+    asked: list[str] = []
+
+    class Counting(WordCountEmbeddings):
+        def embed_query(self, text: str) -> list[float]:
+            asked.append(text)
+            return super().embed_query(text)
+
+    for keep, times in ((False, 3), (True, 1)):
+        asked.clear()
+        file = tmp_path / str(keep) / "vectors.json"
+        for _ in range(3):
+            vector = RememberedEmbeddings(Counting(), "model", file, questions=keep).embed_query("a limit")
+            assert vector == WordCountEmbeddings().embed_query("a limit")
+        assert len(asked) == times
+
+
 # The numbers
 
 

@@ -65,6 +65,7 @@ class AskResponse(BaseModel):
     confidence: Literal["high", "medium", "low"] | None
     refused: bool
     reason: Literal["blocked", "not_found", "not_verified"] | None = None
+    words_only: bool = False  # today's search by meaning is used up, so this answer had to do without it
     questions_left: int | None = None  # today, for everyone together. Only the public demo counts them.
 
 
