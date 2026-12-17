@@ -6,7 +6,6 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import { CHAT_MODEL_ID, EMBEDDING_MODEL_ID, JUDGE_MODEL_ID } from '../lib/bedrock';
 import { configureApp, REGION } from '../lib/docqa-app';
 import { Guardrail } from '../lib/guardrail';
-import { COUNTRIES } from '../lib/public-demo';
 import { REPO_ROOT } from '../lib/python-asset';
 
 // The flags in cdk.json change what is made, so load them as the CDK command does. Otherwise these tests would check a
@@ -387,46 +386,26 @@ describe('the public demo', () => {
 
   test('is only there when asked for, and a typing mistake publishes nothing', () => {
     const normal = Template.fromStack(configureApp(newApp({ region: 'ap-southeast-2', database: 'express' })));
-    normal.resourceCountIs('AWS::CloudFront::Distribution', 0);
-    normal.resourceCountIs('AWS::Lambda::Url', 0);
+    const open = Object.values(normal.findResources('AWS::ApiGatewayV2::Route')).filter(
+      (r) => r.Properties.AuthorizationType === 'NONE',
+    );
+    expect(open.map((r) => r.Properties.RouteKey)).toEqual(['GET /health']);
+    expect(normal.findOutputs('DemoUrl')).toEqual({});
     expect(() => configureApp(newApp({ demo: 'true' }))).toThrow(/demo can only be public/);
   });
 
-  test('opens only in India: the free Gemini API may not serve the EEA, the UK or Switzerland', () => {
-    expect(COUNTRIES).toEqual(['IN']);
-    expect(only('AWS::CloudFront::Distribution').DistributionConfig.Restrictions).toEqual({
-      GeoRestriction: { RestrictionType: 'whitelist', Locations: ['IN'] },
-    });
-  });
-
-  test('has no way around CloudFront', () => {
-    expect(only('AWS::Lambda::Url').AuthType).toBe('AWS_IAM');
-    expect(only('AWS::CloudFront::OriginAccessControl').OriginAccessControlConfig).toMatchObject({
-      OriginAccessControlOriginType: 'lambda',
-      SigningBehavior: 'always',
-      SigningProtocol: 'sigv4',
-    });
-    const [distribution] = Object.keys(template.findResources('AWS::CloudFront::Distribution'));
-    const permissions = Object.values(template.findResources('AWS::Lambda::Permission')).map((p) => p.Properties);
-    const cloudfront = permissions.filter((p) => p.Principal === 'cloudfront.amazonaws.com');
-    expect(cloudfront.map((p) => p.Action).sort()).toEqual(['lambda:InvokeFunction', 'lambda:InvokeFunctionUrl']);
-    for (const permission of cloudfront) expect(JSON.stringify(permission.SourceArn)).toContain(distribution);
-    expect(permissions.map((p) => p.Principal)).not.toContain('*');
-    // The other door still takes only signed requests.
+  test('shows the page and takes questions without a signature, and nothing else of the app', () => {
     const routes = Object.values(template.findResources('AWS::ApiGatewayV2::Route')).map((r) => r.Properties);
-    expect(routes.find((r) => r.RouteKey === 'POST /ask')?.AuthorizationType).toBe('AWS_IAM');
+    const keys = (type: string) => routes.filter((r) => r.AuthorizationType === type).map((r) => r.RouteKey);
+    expect(keys('NONE').sort()).toEqual(['GET /', 'GET /health', 'POST /ask']);
+    expect(keys('AWS_IAM')).toEqual(['GET /health/db']); // it wakes the database
+    template.resourceCountIs('AWS::Lambda::Url', 0); // no second door to the function
   });
 
-  test('shows the page and takes questions, and nothing else of the app', () => {
-    const config = only('AWS::CloudFront::Distribution').DistributionConfig;
-    expect(config.CacheBehaviors.map((b: { PathPattern: string }) => b.PathPattern)).toEqual(['/ask']);
-    expect(config.DefaultCacheBehavior.AllowedMethods ?? ['GET', 'HEAD']).toEqual(['GET', 'HEAD']);
-
-    const handler = new Function(`${only('AWS::CloudFront::Function').FunctionCode}; return handler;`)();
-    expect(handler({ request: { uri: '/' } })).toEqual({ uri: '/' });
-    for (const uri of ['/health/db', '/docs', '/ask/', '//', '/index.html']) {
-      expect(handler({ request: { uri } })).toEqual({ statusCode: 404 });
-    }
+  test('turns a flood away before it reaches the Lambda, and keeps no addresses of visitors', () => {
+    const stage = only('AWS::ApiGatewayV2::Stage');
+    expect(stage.DefaultRouteSettings).toMatchObject({ ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 });
+    expect(stage.AccessLogSettings.Format).not.toContain('sourceIp');
   });
 
   test('answers with Gemini, inside the limits, and cannot spend anything on Bedrock', () => {
@@ -435,7 +414,7 @@ describe('the public demo', () => {
     );
     expect(fn.Properties.Environment.Variables).toMatchObject({
       MODELS: 'gemini',
-      PUBLIC_PAGE: 'true',
+      PUBLIC_PAGE: 'true', // with it, the app lets in only India (tests/test_country.py)
       QUESTIONS_A_DAY: '200',
       QUESTIONS_A_MINUTE: '5',
     });

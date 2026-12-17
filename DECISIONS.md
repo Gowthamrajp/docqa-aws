@@ -405,21 +405,31 @@ A link says more than a repository. But every answer costs something, the page i
 
 - **Options:** wait for Bedrock and sign-in; a free host for small demos, with a database from someone else; this same stack, with
   Gemini answering.
-- **Choice:** this stack, only when asked for (`-c demo=public`). Lambda asks Gemini's free API and CloudFront serves the page. The
+- **Choice:** this stack, only when asked for (`-c demo=public`). Lambda serves the page and asks Gemini's free API. The
   function may not call Bedrock at all then, so no visitor can spend anything there.
-- **India only:** Google's terms don't allow the free API for users in the EEA, the UK or Switzerland. CloudFront's country list lets
-  one country in. Google's pages don't say whether a country list is enough; leaving those countries out is what we can do.
-- **No way around it:** the function's own address takes only requests that AWS has signed, and only this distribution may have
-  them signed. A secret header on the HTTP API was the other way: CloudFront can't sign for that kind of API, so anyone who learned
-  the secret could walk past the list. The price is that the page must send a hash of each question, because AWS signs the body too.
+- **India only:** Google's terms don't allow the free API for users in the EEA, the UK or Switzerland. So
+  one country gets in (entry 36). Google's pages don't say whether a country list is enough; leaving those countries out is what we can do.
 - **Limits:** 200 questions a day and 5 a minute, counted in the database in one statement. The pipeline has 120 a day and 10 a minute
   of the same Google project, which allows 500 and 15. The counter holds numbers, never a question or who asked it. The page
   shows both limits at once, but what is left today only with an answer: reading it earlier would wake the database for every visitor.
 - **29 seconds:** Lambda stops then without a word. So the answer has 22, counted from the moment the request arrives, and every call to
   Gemini gets what is left of them. A database that takes longer to wake up gives a 503, and the page asks again by itself.
 - **Private text:** Google may use what the free API gets, and people may read it. The page says that before anyone types. Questions
-  aren't logged, and CloudFront keeps no visitor addresses.
-- **Cost:** nothing here stops a flood before it reaches the Lambda. A web firewall would, for about $6 a month. CloudFront has a
-  plan that includes one for nothing, but not for accounts on AWS's Free Tier. What limits the damage: the account allows 10
-  Lambdas at once, and on the Free plan AWS closes the account when the credit is gone instead of sending a bill. The daily limit
-  also means that one stubborn visitor can use up everybody's questions. And the key has to be renewed by hand.
+  aren't logged, and neither are visitors' addresses.
+- **Cost:** API Gateway turns away everything above 5 requests a second before it reaches the Lambda. What is below that can still
+  keep the database awake, for about $2.50 a day. The account allows 10 Lambdas at once, and on the Free plan AWS closes it when the
+  credit is gone instead of sending a bill. The daily limit also means that one stubborn visitor can use up everybody's questions. And the key has to be renewed by hand.
+
+### 36. The public page without CloudFront (17 Dec 2026)
+
+Entry 35 first put CloudFront in front of the page, for its country list. The first deploy failed: AWS lets a new account make
+CloudFront addresses only after its support team has checked the account, and that can take days.
+
+- **Options:** wait for support; put the page on the HTTP API that the stack has anyway; a host outside AWS.
+- **Choice:** the HTTP API. `GET /` and `POST /ask` are open in the demo, and only there. The app checks the country itself, before
+  it counts the question or wakes the database.
+- **Which addresses are Indian:** APNIC, which gives out the internet addresses in Asia, publishes who got which. The Indian ones are
+  in `app/india-ipv4.txt`, about 7,000 ranges. API Gateway reports the visitor's address itself, so no header can fake it.
+- **Better than before:** one door instead of two, a limit on requests a second that costs nothing, and no hash of each question.
+- **Cost:** the list says who an address was given to. That is nearly always where it's used, but CloudFront's own list would be
+  more exact, and a VPN gets past both. The list has to be renewed by hand, and every page view reaches the Lambda.

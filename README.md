@@ -148,13 +148,14 @@ Textract, reranking, Cognito.
 | `.github/` | The four workflows and the rules for the AI review |
 | `app/gemini.py`, `limits.py` | Google's free API in place of Bedrock, and the limits of the public demo |
 | `scripts/gemini_key.py`, `gemini_budget.py` | Saves the free Gemini key, and stops the pipeline before it uses up the day's questions |
+| `app/country.py`, `india-ipv4.txt` | Lets only visitors from India into the public demo. `scripts/india_ranges.py` renews the list |
 | `scripts/fill_demo.py` | Puts the example documents into the database that the terminal points at |
 | `scripts/build_lambda.py` | Builds the Lambda package with Linux arm64 wheels; no Docker needed |
 | `scripts/aws_env.py`, `ask.py` | Point a terminal at the stack on AWS, and ask it a question with a signed request |
 | `scripts/express_db.py` | The database for an account on AWS's Free plan, which CDK can't make |
 | `infra/lib/docqa-stack.ts` | The API, its routes and its role; `docqa-app.ts` adds the stage, the tags and cdk-nag |
 | `infra/lib/database.ts`, `storage.ts`, `bedrock.ts` | Aurora and its network, the documents bucket, the model permissions |
-| `infra/lib/public-demo.ts` | The page for everyone: CloudFront, its list of countries, and the secret for the Gemini key |
+| `infra/lib/public-demo.ts` | What the page for everyone needs: its limits and the secret for the Gemini key |
 | `infra/lib/guardrail.ts`, `github-roles.ts` | The Bedrock guardrail, and how GitHub gets into AWS without a key |
 
 ## Run the tests, and use your own PDFs
@@ -266,12 +267,11 @@ made-up documents in. **Everything in this database can be asked about by everyo
 Check three things:
 
 1. Ask the question that the page suggests. The first one can take half a minute, because the database was asleep.
-2. `.venv\Scripts\python -m scripts.ask "How long is the waiting period?"` still works for you, with a signed request.
-3. Going around CloudFront fails. This must print 403:
+2. `.venv\Scripts\python -m scripts.ask "How long is the waiting period?"` still works for you.
+3. The rest of the app stays closed. This must print 403:
 
 ```powershell
-$fn = aws lambda list-functions --query "Functions[?Handler=='app.handler.handler'].FunctionName" --output text
-curl.exe -s -o NUL -w "%{http_code}" (aws lambda get-function-url-config --function-name $fn --query FunctionUrl --output text)
+curl.exe -s -o NUL -w "%{http_code}" "$($env:API_URL)health/db"
 ```
 
 Keep `-c demo=public` on every later deploy. Without it, the page is removed and Bedrock answers again, so the documents

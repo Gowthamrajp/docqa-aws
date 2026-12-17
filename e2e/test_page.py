@@ -1,6 +1,5 @@
 """What a user can see go right or wrong, in a real browser. Everything below that is tested faster in tests/."""
 
-import hashlib
 import json
 
 from playwright.sync_api import Route, expect
@@ -70,13 +69,6 @@ def test_the_questions_left_today_come_with_each_answer(ask_page: AskPage) -> No
     ask_page.page.route("**/ask", lambda r: r.fulfill(json=body))
     ask_page.ask("Is it covered?")
     expect(ask_page.page.locator("#left")).to_have_text("187 left today.")
-
-
-def test_the_request_carries_the_hash_that_cloudfront_needs_to_sign_it(ask_page: AskPage) -> None:
-    with ask_page.page.expect_request("**/ask") as sent:
-        ask_page.ask("Is the café open? ₹500")  # more than ASCII, because the hash is of the bytes
-    expected = hashlib.sha256(sent.value.post_data_buffer).hexdigest()
-    assert sent.value.headers["x-amz-content-sha256"] == expected
 
 
 def test_markup_in_a_document_is_shown_as_text_and_never_runs(ask_page: AskPage) -> None:
