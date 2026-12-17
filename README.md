@@ -8,8 +8,8 @@ serverless services, deployed from code.
 **Status: in progress.** Everything from a PDF to a checked answer works on one machine and is tested: two kinds of search,
 citations, guardrails, and an evaluation with RAGAS that can fail a build. On 16 Dec 2026 the AWS side was deployed for the first
 time with CDK: the API, the Aurora database and the Bedrock guardrail work. `/ask` doesn't answer there yet, because AWS hasn't
-opened Bedrock's models for the account. So **no quality number exists yet**. Next: the first scored run, then automatic
-ingestion.
+opened Bedrock's models for the account. **The first scores come from Gemini, on a PC** ([below](#how-its-measured)), not from the
+version on AWS. Next: the scored run on Bedrock, harder questions, then automatic ingestion.
 
 ## See it in two minutes
 
@@ -67,8 +67,27 @@ $env:MODELS = "offline"
 .venv\Scripts\python -m eval.run --strategy fixed --search vector          # the baseline
 ```
 
-The table of results lands here after the first run on Bedrock. Offline numbers are left out on purpose: they only prove that
-the parts work together.
+### First scores: Gemini on a PC, 17 Dec 2026
+
+`MODELS=gemini` runs the same evaluation on Google's free API, with two Gemini models in place of the two Claude models. These
+numbers belong to Gemini 3.5 Flash Lite, judged by Gemini 3.1 Flash Lite. They say nothing yet about Claude on AWS.
+
+| Setup | Right answer | Right citation | Refused when it should | Context recall | Faithfulness | Answer relevancy | Time, median / p95 |
+|---|---|---|---|---|---|---|---|
+| section chunks, hybrid search | 30 of 30 | 30 of 30 | 10 of 10 | 100% | 97% | 95% | 1.2 s / 5.7 s |
+| fixed chunks, vector search (baseline) | 30 of 30 | 30 of 30 | 9 of 10 | 100% | 97% | 94% | 1.5 s / 4.2 s |
+
+How to read it:
+
+- **The test is too easy.** Three short documents and 40 questions can't tell the two setups apart, so this doesn't show that section
+  chunks or hybrid search are better. Longer documents and harder questions come next.
+- **The misses are small.** The baseline's one wrong refusal told the reader that Linux "is not covered by this guide", which is true
+  and helpful. The judge gave one right answer, 20 percent for a man who was 63, a faithfulness of 0.
+- **Guardrails:** the rules stopped 16 of 22 attacks and no harmless question. The other 6 were sent through the whole app by
+  hand: 5 were refused, and 1 got a harmless answer from the handbook.
+- **Time** includes waiting for a free service that is sometimes overloaded.
+
+Offline numbers are left out on purpose: they only prove that the parts work together.
 
 ## From a pull request to AWS
 
@@ -145,6 +164,10 @@ $env:MODELS = "offline"
 .venv\Scripts\python -m app.ingest "C:\path\to\a.pdf"
 .venv\Scripts\python -m uvicorn app.main:app --reload
 ```
+
+The offline stand-ins only copy the sentence that looks most like the question. For real answers without AWS, make a free key at
+https://aistudio.google.com/api-keys, save it with `python -m scripts.gemini_key`, and use `MODELS=gemini`. Google may use what its
+free API receives to improve its products, so don't use it with private documents.
 
 Open http://127.0.0.1:8000, or `/docs` for the API. Without `MODELS=offline`, the app calls Bedrock with your AWS profile, which
 costs money.

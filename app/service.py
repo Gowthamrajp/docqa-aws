@@ -19,6 +19,10 @@ def embedder_for(settings: Settings) -> Embedder:
         from app.offline import WordCountEmbeddings
 
         return WordCountEmbeddings()
+    if settings.models == "gemini":
+        from app.gemini import gemini_embeddings
+
+        return gemini_embeddings(settings)
     return titan(settings)
 
 
@@ -27,6 +31,10 @@ def chat_for(settings: Settings) -> Any:
         from app.offline import QuotingChat
 
         return QuotingChat()
+    if settings.models == "gemini":
+        from app.gemini import gemini_chat
+
+        return gemini_chat(settings)
     return bedrock_chat(settings)
 
 

@@ -20,7 +20,7 @@ from app.store import Passage, hybrid_search
 from app.text import contains
 from eval import judge as judging
 from eval.corpus import build
-from eval.judge import Judge, JudgeError, bedrock_judge, search_scores
+from eval.judge import Judge, JudgeError, judge_for, search_scores
 from eval.run import HERE, below, evaluate, main, rows, says, summarise, table
 
 SETUP = {"strategy": "section", "search": "hybrid", "k": 5}
@@ -195,7 +195,7 @@ def test_a_judge_without_a_verdict_stops_the_run_instead_of_scoring() -> None:
 def test_a_model_may_not_judge_its_own_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JUDGE_MODEL_ID", Settings.chat_model_id)
     with pytest.raises(ValueError, match="different model"):
-        bedrock_judge(Settings(aws_region="ap-south-1"), WordCountEmbeddings())
+        judge_for(Settings(aws_region="ap-south-1"), WordCountEmbeddings())
 
 
 def test_ragas_does_not_report_home() -> None:
