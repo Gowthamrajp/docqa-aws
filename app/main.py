@@ -56,6 +56,7 @@ class AskResponse(BaseModel):
     confidence: Literal["high", "medium", "low"] | None
     refused: bool
     reason: Literal["blocked", "not_found", "not_verified"] | None = None
+    questions_left: int | None = None  # today, for everyone together. Only the public demo counts them.
 
 
 @lru_cache
@@ -104,6 +105,11 @@ def create_app() -> FastAPI:
         html = Path(__file__).with_name("page.html").read_text(encoding="utf-8")
         if settings.models == "gemini":  # then what is typed goes to Google, so the page has to say it
             html = html.replace('<aside id="gemini" hidden>', '<aside id="gemini">')
+        if settings.questions_a_day:  # only the limits: reading today's count would wake the database for every visitor
+            limits = f"{settings.questions_a_day} questions a day and {settings.questions_a_minute} a minute"
+            html = html.replace(
+                '<p id="limits" hidden><span>', f'<p id="limits"><span>Free demo: {limits}, shared by everyone.'
+            )
 
         @app.get("/", include_in_schema=False)
         def page() -> HTMLResponse:
@@ -114,9 +120,10 @@ def create_app() -> FastAPI:
         from app.answer import MODEL_BUSY, ModelOutputError
         from app.service import DEMO_WORKSPACE
 
+        left = None
         try:
             if settings.questions_a_day:
-                count_question(service.db, a_day=settings.questions_a_day, a_minute=settings.questions_a_minute)
+                left = count_question(service.db, a_day=settings.questions_a_day, a_minute=settings.questions_a_minute)
             with answer_by(started + (settings.answer_seconds or math.inf)):
                 answer = service.ask(
                     request.question,
@@ -149,7 +156,7 @@ def create_app() -> FastAPI:
             len(answer.citations),
             _ms(started),
         )
-        return AskResponse.model_validate(answer, from_attributes=True)
+        return AskResponse.model_validate(answer, from_attributes=True).model_copy(update={"questions_left": left})
 
     return app
 

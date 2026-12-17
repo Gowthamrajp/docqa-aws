@@ -28,8 +28,7 @@ def counts(db: PostgresDatabase) -> PostgresDatabase:
 
 
 def test_the_questions_of_a_day_run_out_and_come_back_the_next_day(counts: PostgresDatabase) -> None:
-    for _ in range(3):
-        count_question(counts, a_day=3, a_minute=99)
+    assert [count_question(counts, a_day=3, a_minute=99) for _ in range(3)] == [2, 1, 0]  # what is left
     with pytest.raises(TooManyQuestions, match="answers 3 questions a day"):
         count_question(counts, a_day=3, a_minute=99)
     assert counts.execute("SELECT questions FROM question_counts") == [{"questions": 3}]  # a refusal isn't counted
@@ -72,7 +71,8 @@ def public(counts: PostgresDatabase, policy_pdf: Path, monkeypatch: pytest.Monke
 def test_after_the_last_question_the_page_gets_a_polite_reply_and_no_model_is_asked(
     public: TestClient, counts: PostgresDatabase
 ) -> None:
-    assert public.post("/ask", json={"question": "Is cosmetic surgery covered?"}).status_code == 200
+    last = public.post("/ask", json={"question": "Is cosmetic surgery covered?"})
+    assert (last.status_code, last.json()["questions_left"]) == (200, 0)
 
     class OnlyTheDatabase:  # it has no ask(), so reaching the model would fail
         db = counts
@@ -103,9 +103,19 @@ def test_the_public_page_says_where_questions_go_and_hides_the_rest_of_the_app(p
         assert public.get(path).status_code == 404
 
 
+def test_the_page_shows_the_limits_without_waking_the_database(public: TestClient) -> None:
+    def asleep() -> Service:
+        raise AssertionError("opening the page must not touch the database")
+
+    public.app.dependency_overrides[main.get_service] = asleep
+    assert "Free demo: 1 questions a day and 5 a minute, shared by everyone." in public.get("/").text
+
+
 def test_the_notice_is_only_there_when_gemini_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(main, "get_settings", lambda: Settings(models="offline"))
-    assert '<aside id="gemini" hidden>' in TestClient(main.create_app()).get("/").text
+    page = TestClient(main.create_app()).get("/").text
+    assert '<aside id="gemini" hidden>' in page
+    assert '<p id="limits" hidden>' in page
 
 
 def test_the_time_of_an_answer_reaches_every_step_and_includes_loading_the_app(

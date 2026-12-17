@@ -413,7 +413,8 @@ A link says more than a repository. But every answer costs something, the page i
   them signed. A secret header on the HTTP API was the other way: CloudFront can't sign for that kind of API, so anyone who learned
   the secret could walk past the list. The price is that the page must send a hash of each question, because AWS signs the body too.
 - **Limits:** 200 questions a day and 5 a minute, counted in the database in one statement. The pipeline has 120 a day and 10 a minute
-  of the same Google project, which allows 500 and 15. The counter holds numbers, never a question or who asked it.
+  of the same Google project, which allows 500 and 15. The counter holds numbers, never a question or who asked it. The page
+  shows both limits at once, but what is left today only with an answer: reading it earlier would wake the database for every visitor.
 - **29 seconds:** Lambda stops then without a word. So the answer has 22, counted from the moment the request arrives, and every call to
   Gemini gets what is left of them. A database that takes longer to wake up gives a 503, and the page asks again by itself.
 - **Private text:** Google may use what the free API gets, and people may read it. The page says that before anyone types. Questions

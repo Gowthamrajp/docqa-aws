@@ -30,9 +30,10 @@ class TooManyQuestions(RuntimeError):
     """The message is for the person who asked."""
 
 
-def count_question(db: Database, *, a_day: int, a_minute: int) -> None:
-    if db.execute(COUNT, {"a_day": a_day, "a_minute": a_minute}):
-        return
+def count_question(db: Database, *, a_day: int, a_minute: int) -> int:
+    """How many questions are left today after this one."""
+    if counted := db.execute(COUNT, {"a_day": a_day, "a_minute": a_minute}):
+        return a_day - counted[0]["questions"]
     [today] = db.execute(f"SELECT questions FROM question_counts WHERE day = {TODAY}")
     if today["questions"] >= a_day:
         raise TooManyQuestions(

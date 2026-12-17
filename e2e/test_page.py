@@ -65,6 +65,13 @@ def test_a_database_that_is_waking_up_is_waited_for(ask_page: AskPage) -> None:
     expect(ask_page.page.get_by_role("status")).to_be_hidden()
 
 
+def test_the_questions_left_today_come_with_each_answer(ask_page: AskPage) -> None:
+    body = {"answer": "Yes.", "citations": [], "confidence": "high", "refused": False, "questions_left": 187}
+    ask_page.page.route("**/ask", lambda r: r.fulfill(json=body))
+    ask_page.ask("Is it covered?")
+    expect(ask_page.page.locator("#left")).to_have_text("187 left today.")
+
+
 def test_the_request_carries_the_hash_that_cloudfront_needs_to_sign_it(ask_page: AskPage) -> None:
     with ask_page.page.expect_request("**/ask") as sent:
         ask_page.ask("Is the café open? ₹500")  # more than ASCII, because the hash is of the bytes

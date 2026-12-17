@@ -17,6 +17,7 @@
   blockquote { margin: .75rem 0; padding: .25rem 0 .25rem .9rem; border-left: 3px solid var(--line); }
   cite { display: block; font-style: normal; font-size: .9rem; opacity: .75; }
   [role=alert] { color: #b3261e; }
+  #limits { margin: -1.25rem 0 2rem; font-size: .9rem; opacity: .75; }
   aside { margin: 0 0 1.5rem; padding: .1rem 1rem; border: 1px solid var(--line); border-radius: 6px; font-size: .95rem; }
 </style>
 </head>
@@ -39,6 +40,7 @@
     <button id="ask">Ask</button>
   </div>
 </form>
+<p id="limits" hidden><span></span> <strong id="left"></strong></p>
 <p role="status" id="status" hidden>The database was asleep and is waking up. This can take half a minute.</p>
 <p role="alert" id="error" hidden></p>
 <section aria-live="polite" aria-label="Answer" id="result" hidden>
@@ -77,6 +79,7 @@ $('form').addEventListener('submit', async (event) => {
   try {
     const reply = await send({ question: $('question').value, search: $('search').value, strategy: $('strategy').value });
     const body = await reply.json().catch(() => ({}));
+    if (reply.ok && body.questions_left != null) $('left').textContent = `${body.questions_left} left today.`;
     if (!reply.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'That question could not be sent.');
     $('answer').textContent = body.answer;
     $('sources').replaceChildren();
