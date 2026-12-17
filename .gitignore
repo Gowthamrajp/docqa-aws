@@ -20,6 +20,11 @@ data/**/*.pdf
 
 # Scores from the offline stand-ins say nothing about quality; only real runs are kept
 eval/results/offline-*
+# 12 questions are enough for a check, not for a result worth keeping
+eval/results/*-quick.json
+
+# Vectors of the example documents from Gemini, kept because the free API makes 1,000 a day (eval/remember.py)
+.cache/
 
 # What is deployed, fetched by deploy.yml to compare with
 infra/deployed.json
