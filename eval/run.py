@@ -141,7 +141,11 @@ def evaluate(
         for pdf in build(Path(folder)):
             ingest(db, embedder, pdf, workspace_id=WORKSPACE)
     service = Service(db, embedder, chat, guard)
-    results = [score_question(service, judge, case, setup) for case in rows("golden.jsonl")]
+    cases, results = rows("golden.jsonl"), []
+    for case in cases:
+        results.append(score_question(service, judge, case, setup))
+        if judge:  # a judged run takes minutes, so it shows that it is still going
+            print(f"{len(results)}/{len(cases)} {case['id']} {results[-1]['ms']} ms", file=sys.stderr, flush=True)
     return {"setup": setup, "summary": summarise(results) | score_guard(guard), "results": results}
 
 

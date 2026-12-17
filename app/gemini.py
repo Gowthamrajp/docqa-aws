@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+import httpx2
 from langchain_core.exceptions import ModelRateLimitError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
@@ -18,7 +19,7 @@ from app.settings import Settings
 
 BATCH = 100  # the most texts Google takes in one call
 ATTEMPTS = 6  # waits of 1, 2, 4, 8 and 16 seconds: long enough for most of a minute's limit to come free again
-
+TIMEOUT_SECONDS = 20  # a normal call takes 1 to 6. Some hang on the free API, and asking again is quicker than waiting.
 
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"  # git ignores it, and the Lambda package leaves it out
 
@@ -33,6 +34,16 @@ def api_key() -> str:
             "No Gemini key. Make a free one at https://aistudio.google.com/api-keys, then: python -m scripts.gemini_key"
         )
     return key
+
+
+class Reconnecting(httpx2.HTTPTransport):
+    """Google's client asks again if a connection can't open, but not if it drops halfway. Now both look alike to it."""
+
+    def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        try:
+            return super().handle_request(request)
+        except (httpx2.ReadError, httpx2.WriteError, httpx2.RemoteProtocolError) as error:
+            raise httpx2.ConnectError(f"dropped: {error}", request=request) from error
 
 
 class GeminiEmbeddings:
@@ -75,9 +86,12 @@ def _tokens(embedding: Any) -> int:
 def gemini_embeddings(settings: Settings) -> GeminiEmbeddings:
     from google import genai
 
-    retry = {"attempts": ATTEMPTS, "initial_delay": 1, "http_status_codes": [429, 500, 503]}
-    client = genai.Client(api_key=api_key(), http_options={"timeout": 30_000, "retry_options": retry})
-    return GeminiEmbeddings(client, settings.embedding_model_id)
+    options = {
+        "timeout": TIMEOUT_SECONDS * 1000,
+        "retry_options": {"attempts": ATTEMPTS},
+        "client_args": {"transport": Reconnecting()},
+    }
+    return GeminiEmbeddings(genai.Client(api_key=api_key(), http_options=options), settings.embedding_model_id)
 
 
 def gemini_chat(settings: Settings, *, per_minute: int | None = None, **options: Any) -> BaseChatModel:
@@ -88,4 +102,10 @@ def gemini_chat(settings: Settings, *, per_minute: int | None = None, **options:
         options["rate_limiter"] = InMemoryRateLimiter(requests_per_second=per_minute / 60)
     if "google_api_key" not in options:
         options["google_api_key"] = api_key()
-    return ChatGoogleGenerativeAI(model=settings.chat_model_id, max_retries=ATTEMPTS, timeout=60, **options)
+    return ChatGoogleGenerativeAI(
+        model=settings.chat_model_id,
+        max_retries=ATTEMPTS,
+        timeout=TIMEOUT_SECONDS,
+        client_args={"transport": Reconnecting()},
+        **options,
+    )

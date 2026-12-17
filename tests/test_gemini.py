@@ -18,7 +18,7 @@ from eval.judge import GEMINI_JUDGE_MODEL_ID
 from scripts import gemini_key
 
 SETTINGS = Settings(models="gemini", chat_model_id=GEMINI_MODEL_IDS[0], embedding_model_id=GEMINI_MODEL_IDS[1])
-Serve = Callable[[int, dict[str, Any]], tuple[str, list[dict[str, Any]]]]
+Serve = Callable[..., tuple[str, list[dict[str, Any]]]]
 
 
 @pytest.fixture(autouse=True)
@@ -33,12 +33,15 @@ def no_real_key(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
 def google(monkeypatch: pytest.MonkeyPatch) -> Iterator[Serve]:
     servers = []
 
-    def serve(status: int, reply: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    def serve(status: int, reply: dict[str, Any], *, drops: int = 0) -> tuple[str, list[dict[str, Any]]]:
         asked: list[dict[str, Any]] = []
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
                 asked.append({"path": self.path, **json.loads(self.rfile.read(int(self.headers["Content-Length"])))})
+                if len(asked) <= drops:
+                    self.close_connection = True
+                    return
                 body = json.dumps(reply).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
@@ -94,6 +97,17 @@ def test_a_used_up_limit_looks_the_same_from_the_model_and_the_embeddings(google
         gemini.gemini_chat(SETTINGS, base_url=url).invoke("Hello")
     with pytest.raises(ModelRateLimitError):
         gemini.gemini_embeddings(SETTINGS).embed_query("Hello")
+
+
+def test_a_dropped_connection_is_tried_again(google: Serve, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gemini, "ATTEMPTS", 2)
+    url, asked = google(200, candidate("STOP", {"text": "ready"}), drops=1)
+    assert gemini.gemini_chat(SETTINGS, base_url=url).invoke("Hello").text == "ready"
+    assert len(asked) == 2
+
+    _, asked = google(200, {"embeddings": [{"values": [1.0, 0.0]}]}, drops=1)
+    assert gemini.gemini_embeddings(SETTINGS).embed_query("Hello") == [1.0, 0.0]
+    assert len(asked) == 2
 
 
 def test_each_text_gets_its_own_vector_and_says_whether_it_is_a_question(google: Serve) -> None:

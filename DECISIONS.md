@@ -356,3 +356,7 @@ that the parts fit together, but they can't show a real answer.
 - **Cost:** Google may use what the free API receives, so it only gets example and public documents. 15 questions a minute, 500 a day.
   The vectors can't be mixed with Titan's, so documents have to be read in again for each provider.
 - **Not a replacement:** scores from Gemini say nothing about Claude. The gate for a deploy still needs a run on Bedrock.
+- **First runs, 16 and 17 Dec 2026:** the first one died after 25 minutes, when Google dropped a connection halfway. Google's client
+  only asks again when a connection can't open, so `Reconnecting` makes both cases look alike to it. Calls also hung for a full
+  minute, so the limit is now 20 seconds. A long run shows how far it is. The scores are in the README, and their main lesson is
+  that the 40 questions are too easy.
