@@ -2,6 +2,7 @@
 
     python scripts/build_lambda.py               builds into build/lambda/
     python scripts/build_lambda.py <empty dir>   builds there (CDK's local bundling passes its own folder)
+    add --gemini                                 with Google's client too, for the public demo
 
 pip downloads wheels made for Lambda's platform instead of this machine's, so the same command works on Windows,
 macOS and the Linux CI runner. It fails if a dependency has no prebuilt arm64 wheel, which is what we want to know.
@@ -19,7 +20,7 @@ PYTHON_VERSION = "3.13"  # must match lambda.Runtime.PYTHON_3_13 in infra/lib/do
 PLATFORMS = ["manylinux_2_34_aarch64", "manylinux_2_28_aarch64", "manylinux2014_aarch64"]
 
 
-def build(out: Path) -> None:
+def build(out: Path, gemini: bool = False) -> None:
     if out == DEFAULT_OUT and out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -44,6 +45,8 @@ def build(out: Path) -> None:
         "-r",
         str(ROOT / "requirements.txt"),
     ]
+    if gemini:
+        cmd += ["-r", str(ROOT / "requirements-gemini.txt")]
     for platform in PLATFORMS:
         cmd += ["--platform", platform]
     subprocess.run(cmd, check=True)
@@ -56,4 +59,5 @@ def build(out: Path) -> None:
 
 
 if __name__ == "__main__":
-    build(Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else DEFAULT_OUT)
+    folders = [arg for arg in sys.argv[1:] if arg != "--gemini"]
+    build(Path(folders[0]).resolve() if folders else DEFAULT_OUT, gemini="--gemini" in sys.argv)

@@ -16,8 +16,8 @@ class Settings:
     db_secret_arn: str | None = None
     db_name: str = "docqa"
 
-    # "bedrock". On a PC also "gemini", Google's free API (app/gemini.py), or "offline", stand-ins that need no account
-    # at all (app/offline.py).
+    # "bedrock". Also "gemini", Google's free API (app/gemini.py), on a PC and for the public demo. Or "offline",
+    # stand-ins that need no account at all (app/offline.py).
     models: str = "bedrock"
     chat_model_id: str = "global.anthropic.claude-haiku-5-5"
     embedding_model_id: str = "amazon.titan-embed-text-v2:0"
@@ -25,6 +25,12 @@ class Settings:
     # An Amazon Bedrock guardrail. Without one, only the rules in app/guardrails.py apply.
     guardrail_id: str | None = None
     guardrail_version: str = "DRAFT"
+
+    # Only the public demo sets these: the page for everyone, and the limits in app/limits.py that go with it.
+    public_page: bool = False
+    questions_a_day: int | None = None
+    questions_a_minute: int = 5
+    answer_seconds: int | None = None
 
 
 # The defaults above are Bedrock's. This is Flash-Lite because the free API answers 500 questions a day with it and
@@ -49,4 +55,8 @@ def get_settings() -> Settings:
         embedding_model_id=env.get("EMBEDDING_MODEL_ID", embedding),
         guardrail_id=env.get("GUARDRAIL_ID"),
         guardrail_version=env.get("GUARDRAIL_VERSION", Settings.guardrail_version),
+        public_page=env.get("PUBLIC_PAGE") == "true",
+        questions_a_day=int(env["QUESTIONS_A_DAY"]) if env.get("QUESTIONS_A_DAY") else None,
+        questions_a_minute=int(env.get("QUESTIONS_A_MINUTE") or Settings.questions_a_minute),
+        answer_seconds=int(env["ANSWER_SECONDS"]) if env.get("ANSWER_SECONDS") else None,
     )

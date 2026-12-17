@@ -1,18 +1,22 @@
 """Gemini against a fake Google server, so these tests need no key and use up no free questions."""
 
 import json
+import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from typing import Any
 
+import boto3
 import pytest
-from langchain_core.exceptions import ModelRateLimitError
+from langchain_core.exceptions import ModelRateLimitError, ModelTimeoutError
 from langchain_core.messages import AIMessage
 
 import app.gemini as gemini
 from app.answer import BLOCKED, MODEL_BUSY, read_draft, stop_reason, submit_answer
 from app.embed import DIMENSIONS
+from app.limits import answer_by
 from app.settings import GEMINI_MODEL_IDS, Settings, get_settings
 from eval.judge import GEMINI_JUDGE_MODEL_ID
 from scripts import gemini_key
@@ -33,7 +37,9 @@ def no_real_key(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
 def google(monkeypatch: pytest.MonkeyPatch) -> Iterator[Serve]:
     servers = []
 
-    def serve(status: int, reply: dict[str, Any], *, drops: int = 0) -> tuple[str, list[dict[str, Any]]]:
+    def serve(
+        status: int, reply: dict[str, Any], *, drops: int = 0, slow: float = 0
+    ) -> tuple[str, list[dict[str, Any]]]:
         asked: list[dict[str, Any]] = []
 
         class Handler(BaseHTTPRequestHandler):
@@ -42,6 +48,7 @@ def google(monkeypatch: pytest.MonkeyPatch) -> Iterator[Serve]:
                 if len(asked) <= drops:
                     self.close_connection = True
                     return
+                time.sleep(slow)
                 body = json.dumps(reply).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
@@ -127,6 +134,34 @@ def test_a_key_that_google_refuses_is_not_called_busy(google: Serve) -> None:
         assert not isinstance(refused.value, MODEL_BUSY)
 
 
+def test_a_model_that_hangs_is_given_up_when_the_time_for_the_answer_is_over(google: Serve) -> None:
+    url, asked = google(200, candidate("STOP", {"text": "ready"}), slow=3)
+    hurried = replace(SETTINGS, answer_seconds=22)
+    for ask in (
+        lambda: gemini.gemini_chat(hurried, base_url=url).invoke("Hello"),
+        lambda: gemini.gemini_embeddings(hurried).embed_query("Hello"),
+    ):
+        asked.clear()
+        started = time.monotonic()
+        with answer_by(started + 1), pytest.raises(ModelTimeoutError):
+            ask()
+        assert time.monotonic() - started < 5
+        assert len(asked) == 1  # the second attempt found no time left
+
+
+def test_nothing_is_sent_to_google_once_the_time_is_over(google: Serve) -> None:
+    url, asked = google(200, candidate("STOP", {"text": "ready"}))
+    with answer_by(time.monotonic()), pytest.raises(MODEL_BUSY):
+        gemini.gemini_chat(SETTINGS, base_url=url).invoke("Hello")
+    assert asked == []
+
+
+def test_on_aws_the_worst_case_ends_before_the_lambda_does() -> None:
+    last_wait = 2 ** (gemini.ATTEMPTS_IN_A_HURRY - 2) + 1  # seconds, with Google's random extra
+    assert 22 + last_wait < 29  # ANSWER_SECONDS in infra/lib/public-demo.ts, and the function's timeout
+    assert gemini.TIMEOUT_IN_A_HURRY >= 10  # Google refuses less
+
+
 def test_a_dropped_connection_is_tried_again(google: Serve, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gemini, "ATTEMPTS", 2)
     url, asked = google(200, candidate("STOP", {"text": "ready"}), drops=1)
@@ -165,6 +200,43 @@ def test_the_key_comes_from_the_env_file(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.delenv("GEMINI_API_KEY")
     gemini.ENV_FILE.write_text("GEMINI_API_KEY=from-the-file\n", encoding="utf-8-sig")  # what PowerShell 5 writes
     assert gemini.api_key() == "from-the-file"
+
+
+def test_on_aws_the_key_comes_from_secrets_manager(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Secrets:
+        def get_secret_value(self, SecretId: str) -> dict[str, str]:
+            return {"SecretString": f"the key in {SecretId}"}
+
+    monkeypatch.setattr(boto3, "client", lambda name: {"secretsmanager": Secrets()}[name])
+    monkeypatch.setenv("GEMINI_SECRET_ARN", "the-demo-secret")
+    assert gemini.api_key() == "the key in the-demo-secret"
+
+
+def test_copying_the_key_to_aws_shows_neither_the_key_nor_the_account(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    saved: list[dict[str, str]] = []
+
+    class Aws:
+        outputs = [{"OutputKey": "GeminiSecretArn", "OutputValue": "arn:secret"}]
+
+        def describe_stacks(self, StackName: str) -> dict[str, Any]:
+            assert StackName == "docqa-dev"
+            return {"Stacks": [{"Outputs": self.outputs}]}
+
+        def put_secret_value(self, **request: str) -> None:
+            saved.append(request)
+
+    monkeypatch.setattr(boto3, "client", lambda name: Aws())
+    monkeypatch.setattr("sys.argv", ["gemini_key", "aws"])
+    gemini_key.main()
+    assert saved == [{"SecretId": "arn:secret", "SecretString": "test-key"}]
+    printed = capsys.readouterr()
+    assert "test-key" not in printed.out + printed.err and "arn" not in printed.out + printed.err
+
+    Aws.outputs = []
+    with pytest.raises(SystemExit, match="demo=public"):
+        gemini_key.main()
 
 
 def test_choosing_gemini_changes_both_models(monkeypatch: pytest.MonkeyPatch) -> None:

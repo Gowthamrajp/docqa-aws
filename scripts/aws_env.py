@@ -20,6 +20,8 @@ VARIABLES = {
     "GuardrailId": "GUARDRAIL_ID",
     "GuardrailVersion": "GUARDRAIL_VERSION",
 }
+# Only some stacks have these.
+OPTIONAL = {"Models": "MODELS"}
 # Left over from a local run, these would win over the AWS settings without a word.
 LOCAL_ONLY = ["DATABASE_URL", "MODELS"]
 
@@ -32,7 +34,8 @@ def lines(cloudformation: Any, stage: str) -> list[str]:
         raise SystemExit(f"docqa-{stage} has no output {', '.join(sorted(missing))}. Deploy the current code first.")
     unset = [f'$env:{name} = ""' for name in LOCAL_ONLY]
     region = f'$env:AWS_REGION = "{cloudformation.meta.region_name}"'
-    return [*unset, region, *(f'$env:{name} = "{outputs[key]}"' for key, name in VARIABLES.items())]
+    found = {name: outputs[key] for key, name in (VARIABLES | OPTIONAL).items() if key in outputs}
+    return [*unset, region, *(f'$env:{name} = "{value}"' for name, value in found.items())]
 
 
 def main() -> None:

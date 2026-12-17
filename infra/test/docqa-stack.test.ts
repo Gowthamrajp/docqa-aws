@@ -6,6 +6,7 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import { CHAT_MODEL_ID, EMBEDDING_MODEL_ID, JUDGE_MODEL_ID } from '../lib/bedrock';
 import { configureApp, REGION } from '../lib/docqa-app';
 import { Guardrail } from '../lib/guardrail';
+import { COUNTRIES } from '../lib/public-demo';
 import { REPO_ROOT } from '../lib/python-asset';
 
 // The flags in cdk.json change what is made, so load them as the CDK command does. Otherwise these tests would check a
@@ -372,5 +373,85 @@ describe('on an account with the Free plan', () => {
     expect(() => app.synth()).not.toThrow();
     expect(() => configureApp(newApp({ database: 'express', stage: 'prod' }))).toThrow(/use the standard one/);
     expect(() => configureApp(newApp({ database: 'expres' }))).toThrow(/standard or express/);
+  });
+});
+
+describe('the public demo', () => {
+  const app = newApp({ region: 'ap-southeast-2', database: 'express', demo: 'public' });
+  const template = Template.fromStack(configureApp(app));
+  const only = (type: string) => {
+    const found = Object.values(template.findResources(type));
+    expect(found).toHaveLength(1);
+    return found[0].Properties;
+  };
+
+  test('is only there when asked for, and a typing mistake publishes nothing', () => {
+    const normal = Template.fromStack(configureApp(newApp({ region: 'ap-southeast-2', database: 'express' })));
+    normal.resourceCountIs('AWS::CloudFront::Distribution', 0);
+    normal.resourceCountIs('AWS::Lambda::Url', 0);
+    expect(() => configureApp(newApp({ demo: 'true' }))).toThrow(/demo can only be public/);
+  });
+
+  test('opens only in India: the free Gemini API may not serve the EEA, the UK or Switzerland', () => {
+    expect(COUNTRIES).toEqual(['IN']);
+    expect(only('AWS::CloudFront::Distribution').DistributionConfig.Restrictions).toEqual({
+      GeoRestriction: { RestrictionType: 'whitelist', Locations: ['IN'] },
+    });
+  });
+
+  test('has no way around CloudFront', () => {
+    expect(only('AWS::Lambda::Url').AuthType).toBe('AWS_IAM');
+    expect(only('AWS::CloudFront::OriginAccessControl').OriginAccessControlConfig).toMatchObject({
+      OriginAccessControlOriginType: 'lambda',
+      SigningBehavior: 'always',
+      SigningProtocol: 'sigv4',
+    });
+    const [distribution] = Object.keys(template.findResources('AWS::CloudFront::Distribution'));
+    const permissions = Object.values(template.findResources('AWS::Lambda::Permission')).map((p) => p.Properties);
+    const cloudfront = permissions.filter((p) => p.Principal === 'cloudfront.amazonaws.com');
+    expect(cloudfront.map((p) => p.Action).sort()).toEqual(['lambda:InvokeFunction', 'lambda:InvokeFunctionUrl']);
+    for (const permission of cloudfront) expect(JSON.stringify(permission.SourceArn)).toContain(distribution);
+    expect(permissions.map((p) => p.Principal)).not.toContain('*');
+    // The other door still takes only signed requests.
+    const routes = Object.values(template.findResources('AWS::ApiGatewayV2::Route')).map((r) => r.Properties);
+    expect(routes.find((r) => r.RouteKey === 'POST /ask')?.AuthorizationType).toBe('AWS_IAM');
+  });
+
+  test('shows the page and takes questions, and nothing else of the app', () => {
+    const config = only('AWS::CloudFront::Distribution').DistributionConfig;
+    expect(config.CacheBehaviors.map((b: { PathPattern: string }) => b.PathPattern)).toEqual(['/ask']);
+    expect(config.DefaultCacheBehavior.AllowedMethods ?? ['GET', 'HEAD']).toEqual(['GET', 'HEAD']);
+
+    const handler = new Function(`${only('AWS::CloudFront::Function').FunctionCode}; return handler;`)();
+    expect(handler({ request: { uri: '/' } })).toEqual({ uri: '/' });
+    for (const uri of ['/health/db', '/docs', '/ask/', '//', '/index.html']) {
+      expect(handler({ request: { uri } })).toEqual({ statusCode: 404 });
+    }
+  });
+
+  test('answers with Gemini, inside the limits, and cannot spend anything on Bedrock', () => {
+    const [fn] = Object.values(
+      template.findResources('AWS::Lambda::Function', { Properties: { Handler: 'app.handler.handler' } }),
+    );
+    expect(fn.Properties.Environment.Variables).toMatchObject({
+      MODELS: 'gemini',
+      PUBLIC_PAGE: 'true',
+      QUESTIONS_A_DAY: '200',
+      QUESTIONS_A_MINUTE: '5',
+    });
+    expect(Number(fn.Properties.Environment.Variables.ANSWER_SECONDS) + 5).toBeLessThan(fn.Properties.Timeout);
+    const policies = JSON.stringify(template.findResources('AWS::IAM::Policy'));
+    expect(policies).not.toContain('bedrock');
+    expect(policies).not.toContain('"*"');
+  });
+
+  test('leaves Google\'s daily limit enough room for the pipeline', () => {
+    const budget = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'gemini_budget.py'), 'utf8');
+    const [, pipeline] = budget.match(/^DAILY = (\d+)/m)!;
+    expect(200 + Number(pipeline)).toBeLessThan(500);
+  });
+
+  test('passes cdk-nag', () => {
+    expect(() => app.synth()).not.toThrow();
   });
 });

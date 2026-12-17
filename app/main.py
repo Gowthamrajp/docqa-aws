@@ -1,6 +1,7 @@
 """FastAPI app for the document Q&A service. Runs locally with uvicorn and on AWS Lambda through Mangum."""
 
 import logging
+import math
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -8,12 +9,13 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from app import __version__
 from app.db import DatabaseStarting
 from app.documents import Search, Strategy
+from app.limits import TooManyQuestions, answer_by, count_question
 from app.settings import get_settings
 
 if TYPE_CHECKING:
@@ -54,6 +56,7 @@ class AskResponse(BaseModel):
     confidence: Literal["high", "medium", "low"] | None
     refused: bool
     reason: Literal["blocked", "not_found", "not_verified"] | None = None
+    questions_left: int | None = None  # today, for everyone together. Only the public demo counts them.
 
 
 @lru_cache
@@ -64,12 +67,20 @@ def get_service() -> "Service":
     return Service.from_settings(get_settings())
 
 
+async def now() -> float:
+    return time.monotonic()
+
+
 ServiceDep = Annotated["Service", Depends(get_service)]
+# Stands before the service in /ask, so it also counts the seconds that the first question needs to load everything.
+Started = Annotated[float, Depends(now)]
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title="docqa", version=__version__)
+    # No pages about the API where everyone can look: the page is all they need.
+    docs = {"openapi_url": None} if settings.public_page else {}
+    app = FastAPI(title="docqa", version=__version__, **docs)
 
     @app.get("/health", response_model=Health, response_model_exclude_none=True)
     def health() -> Health:
@@ -89,26 +100,40 @@ def create_app() -> FastAPI:
             result.status, result.database = "degraded", "unavailable"
         return result
 
-    if settings.stage == "local":  # on AWS, /ask takes only signed requests, which a plain page can't make
+    # On AWS /ask takes only signed requests, which a plain page can't make. For the public demo, CloudFront signs them.
+    if settings.stage == "local" or settings.public_page:
+        html = Path(__file__).with_name("page.html").read_text(encoding="utf-8")
+        if settings.models == "gemini":  # then what is typed goes to Google, so the page has to say it
+            html = html.replace('<aside id="gemini" hidden>', '<aside id="gemini">')
+        if settings.questions_a_day:  # only the limits: reading today's count would wake the database for every visitor
+            limits = f"{settings.questions_a_day} questions a day and {settings.questions_a_minute} a minute"
+            html = html.replace(
+                '<p id="limits" hidden><span>', f'<p id="limits"><span>Free demo: {limits}, shared by everyone.'
+            )
 
         @app.get("/", include_in_schema=False)
-        def page() -> FileResponse:
-            return FileResponse(Path(__file__).with_name("page.html"))
+        def page() -> HTMLResponse:
+            return HTMLResponse(html, headers={"Cache-Control": "max-age=300"})
 
     @app.post("/ask", response_model=AskResponse)
-    def ask(request: AskRequest, service: ServiceDep) -> AskResponse:
+    def ask(request: AskRequest, started: Started, service: ServiceDep) -> AskResponse:
         from app.answer import MODEL_BUSY, ModelOutputError
         from app.service import DEMO_WORKSPACE
 
-        started = time.monotonic()
+        left = None
         try:
-            answer = service.ask(
-                request.question,
-                workspace_id=DEMO_WORKSPACE,
-                strategy=request.strategy,
-                search=request.search,
-                k=request.k,
-            )
+            if settings.questions_a_day:
+                left = count_question(service.db, a_day=settings.questions_a_day, a_minute=settings.questions_a_minute)
+            with answer_by(started + (settings.answer_seconds or math.inf)):
+                answer = service.ask(
+                    request.question,
+                    workspace_id=DEMO_WORKSPACE,
+                    strategy=request.strategy,
+                    search=request.search,
+                    k=request.k,
+                )
+        except TooManyQuestions as error:
+            raise HTTPException(429, str(error)) from error
         except DatabaseStarting as error:
             raise HTTPException(503, "The database is waking up. Try again shortly.", {"Retry-After": "10"}) from error
         except ModelOutputError as error:
@@ -131,7 +156,7 @@ def create_app() -> FastAPI:
             len(answer.citations),
             _ms(started),
         )
-        return AskResponse.model_validate(answer, from_attributes=True)
+        return AskResponse.model_validate(answer, from_attributes=True).model_copy(update={"questions_left": left})
 
     return app
 

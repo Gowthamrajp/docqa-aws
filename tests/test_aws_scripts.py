@@ -56,6 +56,13 @@ def test_the_terminal_is_pointed_at_aws_and_away_from_the_local_database(cloudfo
     assert f'$env:DB_SECRET_ARN = "{OUTPUTS["DbSecretArn"]}"' in lines
 
 
+def test_the_public_demo_is_filled_with_geminis_vectors_and_not_with_titans(cloudformation) -> None:
+    client, stub = cloudformation
+    stub.add_response("describe_stacks", stack({**OUTPUTS, "Models": "gemini"}), {"StackName": "docqa-dev"})
+    models = [line for line in aws_env.lines(client, "dev") if "MODELS" in line]
+    assert models[-1] == '$env:MODELS = "gemini"'  # the last one counts
+
+
 def test_an_older_stack_without_the_database_says_so(cloudformation) -> None:
     client, stub = cloudformation
     stub.add_response("describe_stacks", stack({"ApiUrl": OUTPUTS["ApiUrl"]}))

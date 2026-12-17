@@ -101,8 +101,10 @@ def test_the_api_never_needs_the_pdf_libraries() -> None:
     """They aren't in the API's Lambda package, so importing them there would crash the first question."""
     code = (
         "import sys\n"
-        "for name in ('pymupdf', 'langchain_text_splitters', 'psycopg', 'pixeltable_pgserver'):\n"
+        "for name in ('pymupdf', 'langchain_text_splitters', 'psycopg', 'pixeltable_pgserver', 'dotenv'):\n"
         "    sys.modules[name] = None\n"
         "import app.handler, app.service\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True, cwd=Path(__file__).parent.parent)
+    demo = code + "import app.gemini, langchain_google_genai\n"  # these are in the package of the public demo
+    for lines in (code, demo):
+        subprocess.run([sys.executable, "-c", lines], check=True, cwd=Path(__file__).parent.parent)

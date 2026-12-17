@@ -146,12 +146,15 @@ Textract, reranking, Cognito.
 | `eval/` | The example documents, golden questions, attacks, RAGAS and the gate |
 | `tests/`, `e2e/` | pytest on a throwaway PostgreSQL with pgvector, and Playwright on the page |
 | `.github/` | The four workflows and the rules for the AI review |
+| `app/gemini.py`, `limits.py` | Google's free API in place of Bedrock, and the limits of the public demo |
 | `scripts/gemini_key.py`, `gemini_budget.py` | Saves the free Gemini key, and stops the pipeline before it uses up the day's questions |
+| `scripts/fill_demo.py` | Puts the example documents into the database that the terminal points at |
 | `scripts/build_lambda.py` | Builds the Lambda package with Linux arm64 wheels; no Docker needed |
 | `scripts/aws_env.py`, `ask.py` | Point a terminal at the stack on AWS, and ask it a question with a signed request |
 | `scripts/express_db.py` | The database for an account on AWS's Free plan, which CDK can't make |
 | `infra/lib/docqa-stack.ts` | The API, its routes and its role; `docqa-app.ts` adds the stage, the tags and cdk-nag |
 | `infra/lib/database.ts`, `storage.ts`, `bedrock.ts` | Aurora and its network, the documents bucket, the model permissions |
+| `infra/lib/public-demo.ts` | The page for everyone: CloudFront, its list of countries, and the secret for the Gemini key |
 | `infra/lib/guardrail.ts`, `github-roles.ts` | The Bedrock guardrail, and how GitHub gets into AWS without a key |
 
 ## Run the tests, and use your own PDFs
@@ -240,7 +243,52 @@ cd ..
 
 Then fill it and ask, as above. After `cdk destroy` with the same two settings, `scripts.express_db delete` removes the database.
 
-**Delete it** with `npx cdk destroy`, from `infra/`. For a dev stack that removes the database and every uploaded file. A
+### A public page with free answers
+
+`-c demo=public` gives the stack a web page that anyone in India can open. Gemini's free API answers there, not Bedrock
+([why, and what keeps it safe](DECISIONS.md)). It needs a Gemini key in `.env` (`python -m scripts.gemini_key`) and the Free
+plan setup above. From the repo's root folder, signed in to that account:
+
+```powershell
+$env:AWS_REGION = "ap-southeast-2"
+cd infra
+npx cdk deploy -c region=ap-southeast-2 -c database=express -c demo=public
+cd ..
+.venv\Scripts\python -m scripts.gemini_key aws
+.venv\Scripts\python -m scripts.aws_env | Invoke-Expression
+.venv\Scripts\python -m scripts.migrate
+.venv\Scripts\python -m scripts.fill_demo
+```
+
+`deploy` prints the address as `DemoUrl`. The other lines copy the key from `.env` to AWS without showing it, and put the three
+made-up documents in. **Everything in this database can be asked about by everyone, so never add a private file to it.**
+
+Check three things:
+
+1. Ask the question that the page suggests. The first one can take half a minute, because the database was asleep.
+2. `.venv\Scripts\python -m scripts.ask "How long is the waiting period?"` still works for you, with a signed request.
+3. Going around CloudFront fails. This must print 403:
+
+```powershell
+$fn = aws lambda list-functions --query "Functions[?Handler=='app.handler.handler'].FunctionName" --output text
+curl.exe -s -o NUL -w "%{http_code}" (aws lambda get-function-url-config --function-name $fn --query FunctionUrl --output text)
+```
+
+Keep `-c demo=public` on every later deploy. Without it, the page is removed and Bedrock answers again, so the documents
+have to be read in again as well. To remove everything: `npx cdk destroy` with the same three settings, then
+`scripts.express_db delete`.
+
+**What it costs**, at Sydney prices read on 17 Dec 2026. These are estimates too:
+
+| How it's used | A day |
+|---|---|
+| Nobody opens it: two secrets | about $0.03 |
+| A few visitors, the database awake for an hour | about $0.13 |
+| Someone asks every few minutes, day and night, so the database never sleeps | about $2.50 |
+
+### Delete it
+
+`npx cdk destroy`, from `infra/`. For a dev stack that removes the database and every uploaded file. A
 second stage is `npx cdk deploy -c stage=prod`, and that one keeps its data.
 
 ### What it costs

@@ -21,6 +21,7 @@ Windows paths; on macOS or Linux use `.venv/bin/python`.
 - SQL values go through `:name` parameters, and every search filters by `workspace_id` in SQL.
 - Questions, answers and ID numbers stay out of the logs.
 - No wildcard in an IAM resource. A test enforces it.
+- Anyone can ask about the documents in the public demo. Only the made-up ones from `eval/corpus/` go in there.
 - Don't fit the rules in `app/guardrails.py` to `eval/attacks.jsonl`, and don't lower a threshold to make a change pass. If a
   score drops for a good reason, say so in `DECISIONS.md`.
 - Don't print offline scores as if they were quality. They come from stand-ins.

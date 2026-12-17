@@ -1,5 +1,6 @@
 """What a user can see go right or wrong, in a real browser. Everything below that is tested faster in tests/."""
 
+import hashlib
 import json
 
 from playwright.sync_api import Route, expect
@@ -45,6 +46,37 @@ def test_a_busy_service_says_what_to_do_and_keeps_the_question(ask_page: AskPage
     ask_page.ask("What is covered?")
     expect(ask_page.error).to_have_text("The model is busy. Try again shortly.")
     expect(ask_page.question).to_have_value("What is covered?")
+
+
+def test_a_database_that_is_waking_up_is_waited_for(ask_page: AskPage) -> None:
+    body = json.dumps({"detail": "The database is waking up. Try again shortly."})
+    replies = iter([True, False])
+
+    def asleep_once(route: Route) -> None:
+        if next(replies):
+            route.fulfill(status=503, headers={"Retry-After": "1"}, content_type="application/json", body=body)
+        else:
+            route.continue_()
+
+    ask_page.page.route("**/ask", asleep_once)
+    ask_page.ask("How many weeks of paid leave does the birth mother get?")
+    expect(ask_page.page.get_by_role("status")).to_contain_text("waking up")
+    expect(ask_page.answer).to_contain_text("26 weeks of paid leave")
+    expect(ask_page.page.get_by_role("status")).to_be_hidden()
+
+
+def test_the_questions_left_today_come_with_each_answer(ask_page: AskPage) -> None:
+    body = {"answer": "Yes.", "citations": [], "confidence": "high", "refused": False, "questions_left": 187}
+    ask_page.page.route("**/ask", lambda r: r.fulfill(json=body))
+    ask_page.ask("Is it covered?")
+    expect(ask_page.page.locator("#left")).to_have_text("187 left today.")
+
+
+def test_the_request_carries_the_hash_that_cloudfront_needs_to_sign_it(ask_page: AskPage) -> None:
+    with ask_page.page.expect_request("**/ask") as sent:
+        ask_page.ask("Is the café open? ₹500")  # more than ASCII, because the hash is of the bytes
+    expected = hashlib.sha256(sent.value.post_data_buffer).hexdigest()
+    assert sent.value.headers["x-amz-content-sha256"] == expected
 
 
 def test_markup_in_a_document_is_shown_as_text_and_never_runs(ask_page: AskPage) -> None:

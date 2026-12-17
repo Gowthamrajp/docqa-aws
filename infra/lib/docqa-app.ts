@@ -27,10 +27,16 @@ export function configureApp(app: cdk.App): DocqaStack {
   if (database === 'express' && stage === 'prod') {
     throw new Error('prod keeps its data, and an express database is for trying things out: use the standard one');
   }
+  // A page for everyone in India (entry 35). Any other value is an error, so a typing mistake can't publish anything.
+  const demo: string | undefined = app.node.tryGetContext('demo');
+  if (demo !== undefined && demo !== 'public') {
+    throw new Error(`demo can only be public, got "${demo}"`);
+  }
 
   const stack = new DocqaStack(app, `docqa-${stage}`, {
     stage,
     database,
+    publicDemo: demo === 'public',
     description: `Document Q&A over any PDF set, with citations (${stage})`,
     // The account comes from your AWS CLI profile, and stays undefined when there are no credentials, as in CI.
     env: { account: process.env.CDK_DEFAULT_ACCOUNT, region },

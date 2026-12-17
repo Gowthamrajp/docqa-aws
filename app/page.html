@@ -17,10 +17,18 @@
   blockquote { margin: .75rem 0; padding: .25rem 0 .25rem .9rem; border-left: 3px solid var(--line); }
   cite { display: block; font-style: normal; font-size: .9rem; opacity: .75; }
   [role=alert] { color: #b3261e; }
+  #limits { margin: -1.25rem 0 2rem; font-size: .9rem; opacity: .75; }
+  aside { margin: 0 0 1.5rem; padding: .1rem 1rem; border: 1px solid var(--line); border-radius: 6px; font-size: .95rem; }
 </style>
 </head>
 <body>
 <h1>Ask the documents</h1>
+<aside id="gemini" hidden>
+  <p>The documents are made-up examples: an employee handbook, a health insurance policy and a guide to security software. Try
+    “How many weeks of paid leave does the birth mother get?”</p>
+  <p><strong>Type nothing private.</strong> Questions go to Google's free Gemini service. Google may use them to improve its
+    products, and people there may read them. This page itself doesn't save them. For people aged 18 and over.</p>
+</aside>
 <form id="form">
   <label for="question">Question</label>
   <textarea id="question" rows="2" minlength="3" maxlength="1000" required></textarea>
@@ -32,6 +40,8 @@
     <button id="ask">Ask</button>
   </div>
 </form>
+<p id="limits" hidden><span></span> <strong id="left"></strong></p>
+<p role="status" id="status" hidden>The database was asleep and is waking up. This can take half a minute.</p>
 <p role="alert" id="error" hidden></p>
 <section aria-live="polite" aria-label="Answer" id="result" hidden>
   <p id="answer"></p>
@@ -42,17 +52,34 @@ const $ = (id) => document.getElementById(id);
 // textContent everywhere, never innerHTML: the answer and the quotes come from files that anyone may have written.
 const add = (parent, tag, text) => { const e = document.createElement(tag); e.textContent = text; parent.append(e); return e; };
 
+const sleep = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
+
+async function send(question) {
+  const body = JSON.stringify(question);
+  // CloudFront signs the request for the public demo, and for a POST it wants this from the browser. Elsewhere it's ignored.
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body)));
+  const headers = {
+    'Content-Type': 'application/json',
+    'x-amz-content-sha256': Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join(''),
+  };
+  for (let attempt = 1; ; attempt++) {
+    const reply = await fetch('/ask', { method: 'POST', headers, body });
+    // A short wait means that the database is waking up. For a busy model it is longer, and then a person decides.
+    const wait = Number(reply.headers.get('Retry-After'));
+    if (reply.status !== 503 || wait < 1 || wait > 10 || attempt === 4) return reply;
+    $('status').hidden = false;
+    await sleep(wait);
+  }
+}
+
 $('form').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('ask').disabled = true;
   $('error').hidden = $('result').hidden = true;
   try {
-    const reply = await fetch('/ask', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question: $('question').value, search: $('search').value, strategy: $('strategy').value }),
-    });
+    const reply = await send({ question: $('question').value, search: $('search').value, strategy: $('strategy').value });
     const body = await reply.json().catch(() => ({}));
+    if (reply.ok && body.questions_left != null) $('left').textContent = `${body.questions_left} left today.`;
     if (!reply.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'That question could not be sent.');
     $('answer').textContent = body.answer;
     $('sources').replaceChildren();
@@ -66,6 +93,7 @@ $('form').addEventListener('submit', async (event) => {
     $('error').textContent = error instanceof TypeError ? 'The service did not answer. Is it running?' : error.message;
     $('error').hidden = false;
   } finally {
+    $('status').hidden = true;
     $('ask').disabled = false;
   }
 });
