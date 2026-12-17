@@ -8,11 +8,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from app import __version__
+from app.country import in_india
 from app.db import DatabaseStarting
 from app.documents import Search, Strategy
 from app.limits import TooManyQuestions, answer_by, count_question
@@ -25,6 +26,14 @@ log = logging.getLogger("docqa")
 
 BUSY = {"ThrottlingException", "ServiceUnavailableException", "ModelNotReadyException", "ModelTimeoutException"}
 
+
+# The browser keeps the page for 5 minutes, and no other site can show it inside its own.
+PAGE_HEADERS = {
+    "Cache-Control": "max-age=300",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
 
 NO_NUL = r"^[^\x00]*$"  # PostgreSQL can't store or compare that character
 
@@ -67,6 +76,12 @@ def get_service() -> "Service":
     return Service.from_settings(get_settings())
 
 
+async def only_from_india(request: Request) -> None:
+    # API Gateway fills in the address itself, so a visitor can't make one up with a header.
+    if not request.client or not in_india(request.client.host):
+        raise HTTPException(403, "This demo is open to visitors in India only.")
+
+
 async def now() -> float:
     return time.monotonic()
 
@@ -79,8 +94,8 @@ Started = Annotated[float, Depends(now)]
 def create_app() -> FastAPI:
     settings = get_settings()
     # No pages about the API where everyone can look: the page is all they need.
-    docs = {"openapi_url": None} if settings.public_page else {}
-    app = FastAPI(title="docqa", version=__version__, **docs)
+    public = {"openapi_url": None, "dependencies": [Depends(only_from_india)]} if settings.public_page else {}
+    app = FastAPI(title="docqa", version=__version__, **public)
 
     @app.get("/health", response_model=Health, response_model_exclude_none=True)
     def health() -> Health:
@@ -100,7 +115,7 @@ def create_app() -> FastAPI:
             result.status, result.database = "degraded", "unavailable"
         return result
 
-    # On AWS /ask takes only signed requests, which a plain page can't make. For the public demo, CloudFront signs them.
+    # On AWS /ask takes only signed requests, which a plain page can't make. Only the public demo leaves it open.
     if settings.stage == "local" or settings.public_page:
         html = Path(__file__).with_name("page.html").read_text(encoding="utf-8")
         if settings.models == "gemini":  # then what is typed goes to Google, so the page has to say it
@@ -113,7 +128,7 @@ def create_app() -> FastAPI:
 
         @app.get("/", include_in_schema=False)
         def page() -> HTMLResponse:
-            return HTMLResponse(html, headers={"Cache-Control": "max-age=300"})
+            return HTMLResponse(html, headers=PAGE_HEADERS)
 
     @app.post("/ask", response_model=AskResponse)
     def ask(request: AskRequest, started: Started, service: ServiceDep) -> AskResponse:

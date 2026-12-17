@@ -11,7 +11,7 @@ import { CHAT_MODEL_ID, EMBEDDING_MODEL_ID, grantModels } from './bedrock';
 import { AppDatabase, Database } from './database';
 import { ExpressDatabase } from './express-database';
 import { Guardrail } from './guardrail';
-import { DEMO_ENVIRONMENT, PublicDemo } from './public-demo';
+import { DEMO_ENVIRONMENT, DEMO_THROTTLE, PublicDemo } from './public-demo';
 import { pythonAppCode } from './python-asset';
 import { DocumentStore } from './storage';
 
@@ -98,8 +98,6 @@ export class DocqaStack extends cdk.Stack {
       reason: 'Python 3.13 matches the interpreter used locally and in CI; move up when they do (see DECISIONS.md).',
     });
 
-    if (publicDemo) new PublicDemo(this, 'PublicDemo', { stage, fn });
-
     const api = new apigwv2.HttpApi(this, 'HttpApi', {
       apiName: `docqa-${stage}`,
       description: 'Document Q&A API',
@@ -117,7 +115,18 @@ export class DocqaStack extends cdk.Stack {
     // Cognito sign-in replaces it on build day 15. /health/db is here because each call wakes Aurora up.
     const authorizer = new HttpIamAuthorizer();
     api.addRoutes({ path: '/health/db', methods: [apigwv2.HttpMethod.GET], integration, authorizer });
-    api.addRoutes({ path: '/ask', methods: [apigwv2.HttpMethod.POST], integration, authorizer });
+    if (publicDemo) {
+      const page = api.addRoutes({ path: '/', methods: [apigwv2.HttpMethod.GET], integration });
+      const ask = api.addRoutes({ path: '/ask', methods: [apigwv2.HttpMethod.POST], integration });
+      for (const route of [...page, ...ask]) {
+        cdk.Validations.of(route).acknowledge({
+          id: 'AwsSolutions-APIG4',
+          reason: 'The demo is for everyone in India. The app checks the country and counts the questions (entries 35 and 36).',
+        });
+      }
+    } else {
+      api.addRoutes({ path: '/ask', methods: [apigwv2.HttpMethod.POST], integration, authorizer });
+    }
 
     const accessLogs = new logs.LogGroup(this, 'ApiAccessLogs', {
       retention: logs.RetentionDays.ONE_MONTH,
@@ -127,13 +136,13 @@ export class DocqaStack extends cdk.Stack {
       httpApi: api,
       autoDeploy: true,
       // A cost guard: nobody can push more than this through to Lambda and Bedrock.
-      throttle: { rateLimit: 10, burstLimit: 20 },
+      throttle: publicDemo ? DEMO_THROTTLE : { rateLimit: 10, burstLimit: 20 },
       accessLogSettings: {
         destination: new apigwv2.LogGroupLogDestination(accessLogs),
         format: apigw.AccessLogFormat.custom(
           JSON.stringify({
             requestId: '$context.requestId',
-            ip: '$context.identity.sourceIp',
+            ...(publicDemo ? {} : { ip: '$context.identity.sourceIp' }), // strangers' addresses aren't kept
             time: '$context.requestTime',
             method: '$context.httpMethod',
             route: '$context.routeKey',
@@ -145,6 +154,8 @@ export class DocqaStack extends cdk.Stack {
         ),
       },
     });
+
+    if (publicDemo) new PublicDemo(this, 'PublicDemo', { stage, fn, url: apiStage.url });
 
     // scripts/aws_env.py reads these by name.
     new cdk.CfnOutput(this, 'ApiUrl', { value: apiStage.url, description: 'Base URL; try <ApiUrl>health' });

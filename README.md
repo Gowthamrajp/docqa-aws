@@ -5,11 +5,12 @@ slow, and a chatbot that guesses is worse than none. This service answers questi
 citations to the exact page and section, and says "the documents don't say" instead of guessing. It runs on AWS
 serverless services, deployed from code.
 
-**Status: in progress.** Everything from a PDF to a checked answer works on one machine and is tested: two kinds of search,
-citations, guardrails, and an evaluation with RAGAS that can fail a build. On 16 Dec 2026 the AWS side was deployed for the first
-time with CDK: the API, the Aurora database and the Bedrock guardrail work. `/ask` doesn't answer there yet, because AWS hasn't
-opened Bedrock's models for the account. **The first scores come from Gemini, on a PC** ([below](#how-its-measured)), not from the
-version on AWS. Next: the scored run on Bedrock, harder questions, then automatic ingestion.
+**Status: a public demo answers on AWS since 17 Dec 2026.** Everything from a PDF to a checked answer works and is tested: two
+kinds of search, citations, guardrails, and an evaluation with RAGAS that can fail a build. In the demo, Google's free Gemini API
+writes the answers, for visitors in India, up to 200 questions a day ([how it's set up](#a-public-page-with-free-answers)). The
+same code supports Claude on Amazon Bedrock, but AWS hasn't opened Bedrock's models for the account yet. So **all scores so far
+come from Gemini, measured on a PC** ([below](#how-its-measured)). Next: the scored run on Bedrock, harder questions, then automatic
+ingestion.
 
 ## See it in two minutes
 
@@ -148,13 +149,14 @@ Textract, reranking, Cognito.
 | `.github/` | The four workflows and the rules for the AI review |
 | `app/gemini.py`, `limits.py` | Google's free API in place of Bedrock, and the limits of the public demo |
 | `scripts/gemini_key.py`, `gemini_budget.py` | Saves the free Gemini key, and stops the pipeline before it uses up the day's questions |
+| `app/country.py`, `india-ipv4.txt` | Lets only visitors from India into the public demo. `scripts/india_ranges.py` renews the list |
 | `scripts/fill_demo.py` | Puts the example documents into the database that the terminal points at |
 | `scripts/build_lambda.py` | Builds the Lambda package with Linux arm64 wheels; no Docker needed |
 | `scripts/aws_env.py`, `ask.py` | Point a terminal at the stack on AWS, and ask it a question with a signed request |
 | `scripts/express_db.py` | The database for an account on AWS's Free plan, which CDK can't make |
 | `infra/lib/docqa-stack.ts` | The API, its routes and its role; `docqa-app.ts` adds the stage, the tags and cdk-nag |
 | `infra/lib/database.ts`, `storage.ts`, `bedrock.ts` | Aurora and its network, the documents bucket, the model permissions |
-| `infra/lib/public-demo.ts` | The page for everyone: CloudFront, its list of countries, and the secret for the Gemini key |
+| `infra/lib/public-demo.ts` | What the page for everyone needs: its limits and the secret for the Gemini key |
 | `infra/lib/guardrail.ts`, `github-roles.ts` | The Bedrock guardrail, and how GitHub gets into AWS without a key |
 
 ## Run the tests, and use your own PDFs
@@ -230,7 +232,7 @@ npx cdk deploy
 The first line points the terminal at AWS instead of the local database. Open a new terminal to go back to local.
 
 **On an account with AWS's Free plan**, the standard database is refused, and AWS may keep the account in one region. Sign in
-to it, set `$env:AWS_REGION` to `ap-southeast-2` (Sydney), and make the database with a script ([why](DECISIONS.md)):
+to it, set `$env:AWS_REGION` and `$env:AWS_DEFAULT_REGION` to `ap-southeast-2` (Sydney), and make the database with a script ([why](DECISIONS.md)):
 
 ```powershell
 .venv\Scripts\python -m scripts.express_db create
@@ -250,7 +252,7 @@ Then fill it and ask, as above. After `cdk destroy` with the same two settings, 
 plan setup above. From the repo's root folder, signed in to that account:
 
 ```powershell
-$env:AWS_REGION = "ap-southeast-2"
+$env:AWS_REGION = $env:AWS_DEFAULT_REGION = "ap-southeast-2"  # the AWS CLI reads the first, Python the second
 cd infra
 npx cdk deploy -c region=ap-southeast-2 -c database=express -c demo=public
 cd ..
@@ -266,12 +268,11 @@ made-up documents in. **Everything in this database can be asked about by everyo
 Check three things:
 
 1. Ask the question that the page suggests. The first one can take half a minute, because the database was asleep.
-2. `.venv\Scripts\python -m scripts.ask "How long is the waiting period?"` still works for you, with a signed request.
-3. Going around CloudFront fails. This must print 403:
+2. `.venv\Scripts\python -m scripts.ask "How long is the waiting period?"` still works for you.
+3. The rest of the app stays closed. This must print 403:
 
 ```powershell
-$fn = aws lambda list-functions --query "Functions[?Handler=='app.handler.handler'].FunctionName" --output text
-curl.exe -s -o NUL -w "%{http_code}" (aws lambda get-function-url-config --function-name $fn --query FunctionUrl --output text)
+curl.exe -s -o NUL -w "%{http_code}" "$($env:API_URL)health/db"
 ```
 
 Keep `-c demo=public` on every later deploy. Without it, the page is removed and Bedrock answers again, so the documents

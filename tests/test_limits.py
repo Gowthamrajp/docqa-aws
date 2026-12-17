@@ -65,7 +65,7 @@ def public(counts: PostgresDatabase, policy_pdf: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(main, "get_settings", lambda: PUBLIC)
     app = main.create_app()
     app.dependency_overrides[main.get_service] = lambda: Service(counts, embedder, QuotingChat())
-    yield TestClient(app)
+    yield TestClient(app, client=("49.205.0.1", 1))  # the demo lets in only India (tests/test_country.py)
 
 
 def test_after_the_last_question_the_page_gets_a_polite_reply_and_no_model_is_asked(
