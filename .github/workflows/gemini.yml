@@ -1,0 +1,110 @@
+# Real answers from Gemini's free API, the one thing that the stand-ins in ci.yml can't give. It costs nothing, but the API takes
+# 15 questions a minute and 500 a day for the whole Google project: this pipeline, the demo and a person at a PC together.
+#
+#   a pull request         12 questions, no judge, and only when something changed that can change an answer
+#   Mondays, or by hand    all 40 with a second Gemini model as the judge (Actions > Real answers > Run workflow)
+#
+# The limits: scripts/gemini_budget.py stops at 120 questions a day, eval/run.py asks 10 a minute, and one run goes at a time.
+#
+# Two jobs, because a GitHub job has no way to say "nobody knows". "ask" does the work. "right" is the one to read: green for
+# right answers, red for wrong ones, and grey when Gemini was busy or today's questions are used up.
+#
+# Off until the secret exists. With the key in .env:  gh secret set --env-file .env
+name: Real answers
+
+on:
+  pull_request: # never pull_request_target: that one runs with secrets on code from strangers
+    paths:
+      - "app/**"
+      - "eval/**"
+      - "requirements*.txt"
+      - "scripts/gemini_budget.py"
+      - ".github/workflows/gemini.yml"
+  schedule:
+    - cron: "30 8 * * 1" # just after Google's day begins, at midnight in California
+  workflow_dispatch:
+
+concurrency:
+  # For every branch. A run that has begun isn't stopped, because its questions are gone anyway. While one waits and another
+  # comes, GitHub cancels the one that waited. It shows as cancelled and can be run again.
+  group: gemini
+
+permissions:
+  contents: read
+
+jobs:
+  ask:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read # to count today's runs
+    outputs:
+      result: ${{ steps.answers.outputs.result }}
+    services:
+      # The same major version as Aurora (infra/lib/database.ts). Why not the bundled one: scripts/local_db.py.
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg17
+        env:
+          POSTGRES_PASSWORD: test # lives as long as the job
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: May this run ask Gemini today?
+        id: budget
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HAS_KEY: ${{ secrets.GEMINI_API_KEY != '' }}
+        run: python3 scripts/gemini_budget.py
+      - uses: actions/setup-python@v7
+        if: steps.budget.outputs.ask == 'true'
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+        if: steps.budget.outputs.ask == 'true'
+      - uses: actions/cache@v6 # the documents' vectors (eval/remember.py); any older copy helps, each text has its own key
+        if: steps.budget.outputs.ask == 'true'
+        with:
+          path: .cache/gemini-vectors.json
+          key: gemini-vectors-${{ hashFiles('eval/corpus*', 'eval/corpus/**', 'app/ingest/**', 'app/embed.py', 'app/settings.py') }}
+          restore-keys: gemini-vectors-
+      - name: Ask, and compare with eval/thresholds.json
+        id: answers
+        if: steps.budget.outputs.ask == 'true'
+        shell: bash
+        env:
+          MODELS: gemini
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SIZE: ${{ github.event_name == 'pull_request' && '--quick' || '' }}
+          TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/postgres
+        run: |
+          set +e
+          python -m eval.run --gate $SIZE | tee -a "$GITHUB_STEP_SUMMARY"
+          code=${PIPESTATUS[0]}
+          case $code in
+            0) echo "result=right" >> "$GITHUB_OUTPUT" ;;
+            1) echo "result=wrong" >> "$GITHUB_OUTPUT" ;;
+            75) echo "::warning title=Gemini's answers were NOT SCORED::Gemini was busy or over its limit. Run it again later." ;;
+            *) exit "$code" ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.budget.outputs.ask == 'true'
+        with:
+          name: eval-gemini
+          path: eval/results/gemini-*
+          if-no-files-found: ignore
+
+  right:
+    needs: ask
+    if: needs.ask.outputs.result != '' # grey without a score
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Were the answers right? The job "ask" shows them.
+        env:
+          RESULT: ${{ needs.ask.outputs.result }}
+        run: test "$RESULT" = right

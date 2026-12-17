@@ -97,9 +97,7 @@ def create_app() -> FastAPI:
 
     @app.post("/ask", response_model=AskResponse)
     def ask(request: AskRequest, service: ServiceDep) -> AskResponse:
-        from langchain_core.exceptions import ModelRateLimitError
-
-        from app.answer import ModelOutputError
+        from app.answer import MODEL_BUSY, ModelOutputError
         from app.service import DEMO_WORKSPACE
 
         started = time.monotonic()
@@ -116,8 +114,8 @@ def create_app() -> FastAPI:
         except ModelOutputError as error:
             log.warning("model output unusable: %s", error)
             raise HTTPException(502, "The model's reply couldn't be used. Try again.") from error
-        except ModelRateLimitError as error:
-            log.warning("model limit reached")
+        except MODEL_BUSY as error:
+            log.warning("model busy: %s", type(error).__name__)
             raise HTTPException(503, "The model is busy. Try again shortly.", {"Retry-After": "30"}) from error
         except (BotoCoreError, ClientError) as error:
             code = error.response["Error"]["Code"] if isinstance(error, ClientError) else type(error).__name__

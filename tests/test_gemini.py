@@ -11,7 +11,7 @@ from langchain_core.exceptions import ModelRateLimitError
 from langchain_core.messages import AIMessage
 
 import app.gemini as gemini
-from app.answer import BLOCKED, read_draft, stop_reason, submit_answer
+from app.answer import BLOCKED, MODEL_BUSY, read_draft, stop_reason, submit_answer
 from app.embed import DIMENSIONS
 from app.settings import GEMINI_MODEL_IDS, Settings, get_settings
 from eval.judge import GEMINI_JUDGE_MODEL_ID
@@ -97,6 +97,34 @@ def test_a_used_up_limit_looks_the_same_from_the_model_and_the_embeddings(google
         gemini.gemini_chat(SETTINGS, base_url=url).invoke("Hello")
     with pytest.raises(ModelRateLimitError):
         gemini.gemini_embeddings(SETTINGS).embed_query("Hello")
+
+
+@pytest.mark.parametrize("status", [429, 500, 503, 504])
+def test_a_service_that_is_down_is_called_busy_and_not_an_error_in_the_question(google: Serve, status: int) -> None:
+    url, _ = google(status, {"error": {"code": status, "message": "High demand", "status": "UNAVAILABLE"}})
+    with pytest.raises(MODEL_BUSY):
+        gemini.gemini_chat(SETTINGS, base_url=url).invoke("Hello")
+    with pytest.raises(MODEL_BUSY):
+        gemini.gemini_embeddings(SETTINGS).embed_query("Hello")
+
+
+def test_a_connection_that_keeps_dropping_is_called_busy_too(google: Serve) -> None:
+    url, _ = google(200, candidate("STOP", {"text": "ready"}), drops=9)
+    with pytest.raises(MODEL_BUSY):
+        gemini.gemini_chat(SETTINGS, base_url=url).invoke("Hello")
+    with pytest.raises(MODEL_BUSY):
+        gemini.gemini_embeddings(SETTINGS).embed_query("Hello")
+
+
+def test_a_key_that_google_refuses_is_not_called_busy(google: Serve) -> None:
+    url, _ = google(403, {"error": {"code": 403, "message": "Forbidden", "status": "PERMISSION_DENIED"}})
+    for ask in (
+        lambda: gemini.gemini_chat(SETTINGS, base_url=url).invoke("Hello"),
+        lambda: gemini.gemini_embeddings(SETTINGS).embed_query("Hello"),
+    ):
+        with pytest.raises(Exception, match="Forbidden") as refused:
+            ask()
+        assert not isinstance(refused.value, MODEL_BUSY)
 
 
 def test_a_dropped_connection_is_tried_again(google: Serve, monkeypatch: pytest.MonkeyPatch) -> None:

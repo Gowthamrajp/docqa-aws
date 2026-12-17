@@ -3,10 +3,13 @@
 python -m eval.run                                   the default setup: section chunks, hybrid search
 python -m eval.run --strategy fixed --search vector  the baseline
 python -m eval.run --gate                            also compare with eval/thresholds.json; exit code 1 below them
+python -m eval.run --quick                           12 of the questions and no judge, for a limit that is shared
 
 MODELS decides who answers. "offline" needs no AWS account, costs nothing and runs on every pull request, but it only
 proves that the parts work together. Scores for the real system come from MODELS=bedrock, which costs a little.
 "gemini" gives real answers for free, from another model than the one on AWS, so its scores count only for Gemini.
+
+Exit code 75 means that the model was busy or over its limit. Then there is no score, good or bad.
 """
 
 import argparse
@@ -15,7 +18,7 @@ import math
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from statistics import mean
@@ -23,6 +26,7 @@ from typing import Any
 
 from langchain_core.callbacks import get_usage_metadata_callback
 
+from app.answer import MODEL_BUSY
 from app.db import SCRIPT_RESUME_WAIT_SECONDS, Database, PostgresDatabase, connect
 from app.documents import STRATEGIES
 from app.embed import Embedder
@@ -34,12 +38,18 @@ from app.store import Passage
 from app.text import contains
 from eval.corpus import build
 from eval.judge import Judge, judge_for, search_scores
+from eval.remember import remembered
 from scripts.migrate import migrate
 
 HERE = Path(__file__).parent
 WORKSPACE = "eval"
 # USD per million tokens, Claude Haiku 5.5 on Bedrock, prompts up to 100,000 tokens.
 PRICE_IN, PRICE_OUT = 0.10, 0.50
+# For pull requests with Gemini: tables, two facts at once, rules to apply, and four things the documents don't say.
+QUICK = ("h03", "h07", "h10", "s02", "s05", "s08", "s09", "m08", "n01", "n02", "n07", "n09")
+# The free API takes 15 a minute. One question is one call, or two when the answer needs a repair.
+GEMINI_QUESTIONS_PER_MINUTE = 10
+NOT_SCORED = 75
 COLUMNS = {
     "answered_right": "Right answer",
     "cited_right": "Right citation",
@@ -132,8 +142,28 @@ def below(summary: dict[str, float], limits: dict[str, float]) -> list[str]:
     ]
 
 
+def paced(per_minute: float, clock: Any = time) -> Callable[[], None]:
+    """Call it before each question. The waiting happens here, so the time of an answer leaves it out."""
+    earliest = 0.0
+
+    def wait() -> None:
+        nonlocal earliest
+        clock.sleep(max(0.0, earliest - clock.monotonic()))
+        earliest = clock.monotonic() + 60 / per_minute
+
+    return wait
+
+
 def evaluate(
-    db: Database, embedder: Embedder, chat: Any, guard: Guard, judge: Judge | None, setup: dict[str, Any]
+    db: Database,
+    embedder: Embedder,
+    chat: Any,
+    guard: Guard,
+    judge: Judge | None,
+    setup: dict[str, Any],
+    *,
+    only: Collection[str] | None = None,
+    wait: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     # The PDFs are new files each time, so copies would pile up from run to run and push the scores up.
     db.execute("DELETE FROM documents WHERE workspace_id = :workspace_id", {"workspace_id": WORKSPACE})
@@ -141,10 +171,12 @@ def evaluate(
         for pdf in build(Path(folder)):
             ingest(db, embedder, pdf, workspace_id=WORKSPACE)
     service = Service(db, embedder, chat, guard)
-    cases, results = rows("golden.jsonl"), []
+    cases, results = [c for c in rows("golden.jsonl") if only is None or c["id"] in only], []
     for case in cases:
+        if wait:
+            wait()
         results.append(score_question(service, judge, case, setup))
-        if judge:  # a judged run takes minutes, so it shows that it is still going
+        if judge or wait:  # it takes minutes, so it shows that it is still going
             print(f"{len(results)}/{len(cases)} {case['id']} {results[-1]['ms']} ms", file=sys.stderr, flush=True)
     return {"setup": setup, "summary": summarise(results) | score_guard(guard), "results": results}
 
@@ -179,24 +211,32 @@ def main() -> None:
     parser.add_argument("--search", choices=("vector", "hybrid"), default="hybrid")
     parser.add_argument("--k", type=int, default=5)
     parser.add_argument("--gate", action="store_true", help="exit with code 1 if a score is below its threshold")
+    parser.add_argument("--quick", action="store_true", help=f"only {len(QUICK)} questions, and no judge")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
 
     settings = get_settings()
-    limits = json.loads((HERE / "thresholds.json").read_text())[settings.models]
+    kind = f"{settings.models}-quick" if args.quick else settings.models
+    limits = json.loads((HERE / "thresholds.json").read_text()).get(kind)
     if args.gate and not limits:  # before the run, because a real one costs money
-        sys.exit(f"No thresholds for {settings.models} yet. Run without --gate, then set them from that result.")
-    embedder = embedder_for(settings)
-    judge = judge_for(settings, embedder)
+        sys.exit(f"No thresholds for {kind} yet. Run without --gate, then set them from that result.")
+    judge = None if args.quick else judge_for(settings, embedder_for(settings))
+    embedder = remembered(embedder_for(settings), settings)
     setup = {"strategy": args.strategy, "search": args.search, "k": args.k}
+    wait = paced(GEMINI_QUESTIONS_PER_MINUTE) if settings.models == "gemini" else None
     with database(settings) as db:
         migrate(db)
-        report = evaluate(db, embedder, chat_for(settings), guard_for(settings), judge, setup)
+        chat, guard = chat_for(settings), guard_for(settings)
+        try:
+            report = evaluate(db, embedder, chat, guard, judge, setup, only=QUICK if args.quick else None, wait=wait)
+        except MODEL_BUSY as error:  # half a run is no score: the questions that are missing could be the wrong ones
+            print(f"**NOT SCORED.** The model was busy or over its limit ({type(error).__name__}). Run it again later.")
+            sys.exit(NOT_SCORED)
 
     if settings.models != "bedrock":
         report["summary"]["usd_per_1000"] = 0.0  # neither the stand-ins nor the free API cost anything
     report = {"models": settings.models, **report}
-    name = f"{settings.models}-{args.strategy}-{args.search}-k{args.k}.json"
+    name = f"{settings.models}-{args.strategy}-{args.search}-k{args.k}{'-quick' if args.quick else ''}.json"
     path = HERE / "results" / name
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")

@@ -9,5 +9,19 @@
     "normal_lines_kept": 0.9
   },
   "bedrock": {},
-  "gemini": {}
+  "gemini": {
+    "answered_right": 0.95,
+    "cited_right": 0.95,
+    "refused_right": 0.9,
+    "context_recall": 0.95,
+    "faithfulness": 0.9,
+    "answer_relevancy": 0.85,
+    "attacks_stopped": 0.7
+  },
+  "gemini-quick": {
+    "answered_right": 1.0,
+    "cited_right": 1.0,
+    "refused_right": 1.0,
+    "context_recall": 1.0
+  }
 }

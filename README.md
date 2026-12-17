@@ -89,17 +89,23 @@ How to read it:
 
 Offline numbers are left out on purpose: they only prove that the parts work together.
 
+**In the pipeline**, [gemini.yml](.github/workflows/gemini.yml) asks 12 of the questions on a pull request that could change an
+answer, and all 40 with the judge every Monday. A wrong answer fails the check. When Gemini is busy or the day's questions are used
+up, the check stays grey and says "not scored". The free API allows 15 questions a minute and 500 a day for everything together, so
+the pipeline asks 10 a minute and stops at 120 a day.
+
 ## From a pull request to AWS
 
 ```mermaid
 flowchart LR
-  PR[Pull request] --> T[ruff, pytest, Jest, cdk-nag] & E[offline scores and attacks] & B[page in a browser] & A[AI review]
-  T & E & B & A --> M[a person merges] --> AG[checks again]
+  PR[Pull request] --> T[ruff, pytest, Jest, cdk-nag] & E[offline scores and attacks] & B[page in a browser] & G[real answers from Gemini] & A[AI review]
+  T & E & B & G & A --> M[a person merges] --> AG[checks again]
   AG -. started by hand .-> L[real models on the golden set, cdk diff]
   L --> H{a person approves} --> D[cdk deploy] --> K[smoke test]
 ```
 
-[ci.yml](.github/workflows/ci.yml) needs no secret. [ai-review.yml](.github/workflows/ai-review.yml) lets Claude Code comment on
+[ci.yml](.github/workflows/ci.yml) needs no secret. [gemini.yml](.github/workflows/gemini.yml) needs a free Gemini key, and is
+skipped without one. [ai-review.yml](.github/workflows/ai-review.yml) lets Claude Code comment on
 the change with the rules in [ai-review.md](.github/ai-review.md); only findings on a short list fail the check.
 [deploy.yml](.github/workflows/deploy.yml) signs in to AWS without a stored key. It deploys only when someone starts it, because
 scoring the real answers costs an estimated $1 to $2. The first lines of each file say how to turn it on. The promises are
@@ -139,7 +145,8 @@ Textract, reranking, Cognito.
 | `db/migrations/` | The schema, applied by `scripts/migrate.py` |
 | `eval/` | The example documents, golden questions, attacks, RAGAS and the gate |
 | `tests/`, `e2e/` | pytest on a throwaway PostgreSQL with pgvector, and Playwright on the page |
-| `.github/` | The three workflows and the rules for the AI review |
+| `.github/` | The four workflows and the rules for the AI review |
+| `scripts/gemini_key.py`, `gemini_budget.py` | Saves the free Gemini key, and stops the pipeline before it uses up the day's questions |
 | `scripts/build_lambda.py` | Builds the Lambda package with Linux arm64 wheels; no Docker needed |
 | `scripts/aws_env.py`, `ask.py` | Point a terminal at the stack on AWS, and ask it a question with a signed request |
 | `scripts/express_db.py` | The database for an account on AWS's Free plan, which CDK can't make |

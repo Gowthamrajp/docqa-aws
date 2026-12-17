@@ -5,12 +5,15 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
+from eval.run import GEMINI_QUESTIONS_PER_MINUTE, NOT_SCORED, QUICK, rows
+from scripts import gemini_budget
 from scripts.review_verdict import verdict
 
 ROOT = Path(__file__).parent.parent
@@ -24,7 +27,8 @@ def load(name: str) -> dict[str, Any]:
     return workflow
 
 
-CI, DEPLOY, REVIEW = load("ci.yml"), load("deploy.yml"), load("ai-review.yml")
+CI, DEPLOY, REVIEW, GEMINI = load("ci.yml"), load("deploy.yml"), load("ai-review.yml"), load("gemini.yml")
+ALL = (CI, DEPLOY, REVIEW, GEMINI)
 
 
 def commands(job: dict[str, Any]) -> str:
@@ -76,15 +80,15 @@ def test_every_check_runs_on_a_pull_request_without_aws_or_secrets() -> None:
 def test_the_pipeline_tests_on_the_database_version_that_runs_on_aws() -> None:
     """And never on the bundled one, which crashes on half of GitHub's machines."""
     aurora = re.search(r"AuroraPostgresEngineVersion\.VER_(\d+)_", (ROOT / "infra/lib/database.ts").read_text("utf-8"))
-    jobs = [CI["jobs"][name] for name in ("python", "eval-gate", "page")] + [DEPLOY["jobs"]["live-eval"]]
-    for job in jobs:
+    jobs = [CI["jobs"][name] for name in ("python", "eval-gate", "page")]
+    for job in [*jobs, DEPLOY["jobs"]["live-eval"], GEMINI["jobs"]["ask"]]:
         assert job["services"]["postgres"]["image"].endswith(f"-pg{aurora[1]}")
         assert "TEST_DATABASE_URL" in str(job)
 
 
 def test_a_gate_behind_a_pipe_still_fails_the_step() -> None:
     """`command | tee file` succeeds whenever tee does. GitHub adds pipefail only when the step names bash."""
-    for workflow in (CI, DEPLOY, REVIEW):
+    for workflow in ALL:
         for job in workflow["jobs"].values():
             for step in job.get("steps", []):
                 if "| tee" in step.get("run", ""):
@@ -96,8 +100,8 @@ def test_a_gate_behind_a_pipe_still_fails_the_step() -> None:
 
 def test_every_job_has_a_time_limit() -> None:
     """GitHub's own is 6 hours. One machine that dies would block every deploy behind it for that long."""
-    jobs = [job for workflow in (CI, DEPLOY, REVIEW) for job in workflow["jobs"].values() if "uses" not in job]
-    assert len(jobs) >= 7
+    jobs = [job for workflow in ALL for job in workflow["jobs"].values() if "uses" not in job]
+    assert len(jobs) >= 9
     assert all(job.get("timeout-minutes", 360) <= 45 for job in jobs)
 
 
@@ -213,3 +217,90 @@ def test_the_verdict_runs_as_a_plain_script() -> None:
     )
     assert done.returncode == 1
     assert "1 blocking" in done.stdout
+
+
+# Real answers from Gemini's free API
+
+
+def asking() -> dict[str, Any]:
+    return next(s for s in GEMINI["jobs"]["ask"]["steps"] if s.get("id") == "answers")
+
+
+def test_a_fork_never_gets_the_gemini_key() -> None:
+    assert GEMINI["jobs"]["ask"]["if"].endswith("github.event.pull_request.head.repo.full_name == github.repository")
+    holders = [s.get("id") for s in GEMINI["jobs"]["ask"]["steps"] if "secrets.GEMINI_API_KEY }}" in str(s)]
+    assert holders == ["answers"]  # the budget step only learns whether there is one
+
+
+def test_only_a_change_that_can_change_an_answer_uses_up_questions() -> None:
+    assert GEMINI["on"].keys() == {"pull_request", "schedule", "workflow_dispatch"}
+    assert {"app/**", "eval/**", "requirements*.txt"} <= set(GEMINI["on"]["pull_request"]["paths"])
+
+
+def test_gemini_is_asked_by_one_run_at_a_time_and_only_within_the_budget() -> None:
+    assert GEMINI["concurrency"] == {"group": "gemini"}  # no branch in the name: the limit belongs to the whole project
+    assert asking()["if"] == "steps.budget.outputs.ask == 'true'"
+    assert GEMINI_QUESTIONS_PER_MINUTE < 15
+    assert (len(QUICK), len(rows("golden.jsonl"))) == (gemini_budget.PULL_REQUEST, gemini_budget.FULL)
+    assert set(QUICK) <= {case["id"] for case in rows("golden.jsonl")}
+
+
+def test_a_pull_request_asks_the_short_set_without_a_judge() -> None:
+    assert asking()["env"]["SIZE"] == "${{ github.event_name == 'pull_request' && '--quick' || '' }}"
+    assert "python -m eval.run --gate $SIZE" in asking()["run"]
+
+
+def test_a_busy_model_is_neither_a_pass_nor_a_failure() -> None:
+    """Then "ask" writes no result, and GitHub skips the job that gives the verdict."""
+    cases = dict(re.findall(r"^\s*(\d+)\) (.+) ;;$", asking()["run"], re.MULTILINE))
+    assert "result=right" in cases["0"] and "result=wrong" in cases["1"]
+    assert "::warning" in cases[str(NOT_SCORED)] and "result=" not in cases[str(NOT_SCORED)]
+    right = GEMINI["jobs"]["right"]
+    assert (right["needs"], right["if"]) == ("ask", "needs.ask.outputs.result != ''")
+    assert commands(right) == 'test "$RESULT" = right'
+
+
+NOON = datetime.fromisoformat("2026-12-17T12:00:00-08:00")  # in California
+
+
+def earlier(run_id: int, event: str = "pull_request", at: str = "2026-12-17T10:00:00Z", **more: Any) -> dict[str, Any]:
+    return {"id": run_id, "event": event, "run_started_at": at, "conclusion": "success", "run_attempt": 1, **more}
+
+
+@pytest.mark.parametrize(
+    ("runs", "used"),
+    [
+        ([earlier(1), earlier(2, "schedule")], 52),
+        ([earlier(1, run_attempt=3)], 36),  # "Re-run" keeps the number of the run
+        ([earlier(1, conclusion="cancelled")], 12),  # it may have asked everything before it was stopped
+        ([earlier(1, conclusion="skipped")], 0),  # from a fork
+        ([earlier(1, at="2026-12-17T07:59:00Z")], 0),  # yesterday in California
+        ([earlier(11, conclusion=None)], 0),  # waits behind this one
+        ([earlier(10, conclusion=None, run_attempt=2)], 12),  # this one, started again
+    ],
+)
+def test_the_budget_counts_what_the_runs_of_the_day_may_have_asked(runs: list[dict[str, Any]], used: int) -> None:
+    attempt = next((r["run_attempt"] for r in runs if r["id"] == 10), 1)
+    assert gemini_budget.asked_today(runs, 10, attempt, NOON) == used
+
+
+def test_a_run_that_would_pass_the_daily_budget_does_not_start() -> None:
+    env = {"GITHUB_RUN_ID": "99", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_EVENT_NAME": "pull_request"}
+    assert gemini_budget.decide(env, [earlier(n) for n in range(9)], NOON)[0]
+    assert not gemini_budget.decide(env, [earlier(n) for n in range(10)], NOON)[0]
+    assert not gemini_budget.decide({**env, "GITHUB_EVENT_NAME": "schedule"}, [earlier(n) for n in range(7)], NOON)[0]
+
+
+@pytest.mark.parametrize("env", [{"HAS_KEY": "false"}, {"HAS_KEY": "true", "GITHUB_API_URL": "http://127.0.0.1:1"}])
+def test_without_a_key_or_a_count_nothing_is_asked_and_it_says_so(env: dict[str, str], tmp_path: Path) -> None:
+    """It runs before anything is installed, so this also shows that the standard library is enough."""
+    files = {name: tmp_path / name for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY")}
+    given = {"GITHUB_REPOSITORY": "a/b", "GITHUB_TOKEN": "t", **{k: str(v) for k, v in files.items()}, **env}
+    script = str(ROOT / "scripts" / "gemini_budget.py")
+    flags = ["-I", "-S"] if os.name != "nt" else ["-I"]  # Windows keeps its time zones in a package
+    done = subprocess.run(
+        [sys.executable, *flags, script], env={**os.environ, **given}, capture_output=True, text=True, check=True
+    )
+    assert done.stdout.startswith("::warning")
+    assert files["GITHUB_OUTPUT"].read_text("utf-8") == "ask=false\n"
+    assert "NOT SCORED" in files["GITHUB_STEP_SUMMARY"].read_text("utf-8")
