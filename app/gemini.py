@@ -6,11 +6,13 @@ anyone's private files. The deployed app doesn't have it: its package isn't in r
 """
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import httpx2
-from langchain_core.exceptions import ModelRateLimitError
+from langchain_core.exceptions import ModelAPIError, ModelConnectionError, ModelRateLimitError, ModelTimeoutError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
 
@@ -46,6 +48,25 @@ class Reconnecting(httpx2.HTTPTransport):
             raise httpx2.ConnectError(f"dropped: {error}", request=request) from error
 
 
+@contextmanager
+def named_errors() -> Iterator[None]:
+    """LangChain has one set of names for what goes wrong, whoever the provider is. Google's packages use only some."""
+    from google.genai.errors import APIError
+
+    try:
+        yield
+    except APIError as error:
+        if error.code == 429:
+            raise ModelRateLimitError("Gemini's free limit is used up for now") from error
+        if error.code >= 500 and not isinstance(error, ModelAPIError):
+            raise ModelAPIError(f"Gemini failed with {error.code}") from error
+        raise
+    except httpx2.TimeoutException as error:
+        raise ModelTimeoutError("Gemini took too long") from error
+    except httpx2.TransportError as error:
+        raise ModelConnectionError("Gemini can't be reached") from error
+
+
 class GeminiEmbeddings:
     """gemini-embedding-2 is told in the text itself whether it gets a question or a document."""
 
@@ -62,18 +83,12 @@ class GeminiEmbeddings:
         return self._call([f"task: search result | query: {text}"])[0].vector
 
     def _call(self, texts: list[str]) -> list[Embedded]:
-        from google.genai.errors import APIError
-
         # One content per text. A plain list of strings would come back as a single vector for all of them.
         contents = [{"parts": [{"text": t}]} for t in texts]
-        try:
+        with named_errors():
             reply = self._client.models.embed_content(
                 model=self._model_id, contents=contents, config={"output_dimensionality": self._dimensions}
             )
-        except APIError as error:
-            if error.code == 429:
-                raise ModelRateLimitError("Gemini's free limit for embeddings is used up for now") from error
-            raise
         pairs = zip(texts, reply.embeddings, strict=True)
         return [Embedded(e.values, _tokens(e) or max(1, len(t) // 4)) for t, e in pairs]
 
@@ -98,11 +113,16 @@ def gemini_chat(settings: Settings, *, per_minute: int | None = None, **options:
     """per_minute spaces the calls out, for a long run that would otherwise hit the limit again and again."""
     from langchain_google_genai import ChatGoogleGenerativeAI
 
+    class GeminiChat(ChatGoogleGenerativeAI):
+        def _generate(self, *args: Any, **kwargs: Any) -> Any:
+            with named_errors():
+                return super()._generate(*args, **kwargs)
+
     if per_minute:
         options["rate_limiter"] = InMemoryRateLimiter(requests_per_second=per_minute / 60)
     if "google_api_key" not in options:
         options["google_api_key"] = api_key()
-    return ChatGoogleGenerativeAI(
+    return GeminiChat(
         model=settings.chat_model_id,
         max_retries=ATTEMPTS,
         timeout=TIMEOUT_SECONDS,

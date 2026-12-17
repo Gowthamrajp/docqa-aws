@@ -10,6 +10,8 @@ Windows paths; on macOS or Linux use `.venv/bin/python`.
 - `.venv\Scripts\python -m pytest -q e2e`: the page in a real browser
 - `.venv\Scripts\ruff format .` and `.venv\Scripts\ruff check .`
 - `$env:MODELS = "offline"`, then `.venv\Scripts\python -m eval.run --gate`: the scores that every pull request must pass
+- `$env:MODELS = "gemini"`, then `.venv\Scripts\python -m eval.run --quick --gate`: 12 real answers from Google's free API. It's
+  limited to 500 questions and 1,000 vectors a day, together with the demo and the pipeline
 - in `infra/`: `npm run build`, `npm test`, `npx cdk synth -q`
 
 ## Rules

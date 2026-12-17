@@ -1,9 +1,11 @@
 """The evaluation itself. A gate nobody has seen fail proves nothing, so these tests break the app and watch it fail."""
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
+from langchain_core.exceptions import ModelRateLimitError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -21,7 +23,8 @@ from app.text import contains
 from eval import judge as judging
 from eval.corpus import build
 from eval.judge import Judge, JudgeError, judge_for, search_scores
-from eval.run import HERE, below, evaluate, main, rows, says, summarise, table
+from eval.remember import RememberedEmbeddings
+from eval.run import HERE, NOT_SCORED, QUICK, below, evaluate, main, paced, rows, says, summarise, table
 
 SETUP = {"strategy": "section", "search": "hybrid", "k": 5}
 LIMITS = json.loads((HERE / "thresholds.json").read_text())["offline"]
@@ -106,6 +109,76 @@ def test_a_score_that_was_never_measured_counts_as_a_failure() -> None:
     assert below({}, {"faithfulness": 0.9}) == ["faithfulness: nan, needs 0.90"]
     assert below({"faithfulness": float("nan")}, {"faithfulness": 0.9})
     assert below({"faithfulness": 0.9}, {"faithfulness": 0.9}) == []
+
+
+# A shared limit
+
+
+def test_the_quick_run_asks_only_its_own_questions_and_waits_before_each(db: PostgresDatabase) -> None:
+    waited: list[int] = []
+    answered = evaluate(
+        db, WordCountEmbeddings(), QuotingChat(), RuleGuard(), None, SETUP, only=QUICK, wait=lambda: waited.append(1)
+    )
+    assert [r["id"] for r in answered["results"]] == list(QUICK)
+    assert len(waited) == len(QUICK)
+    assert {r["kind"] for r in answered["results"]} == {"fact", "table", "multi", "unanswerable"}
+
+
+def test_questions_are_spaced_out_but_a_slow_answer_costs_no_extra_wait() -> None:
+    class Clock:
+        now = 100.0
+        slept: list[float] = []
+
+        def monotonic(self) -> float:
+            return self.now
+
+        def sleep(self, seconds: float) -> None:
+            self.slept.append(seconds)
+            self.now += seconds
+
+    clock = Clock()
+    wait = paced(10, clock)
+    wait()
+    clock.now += 2  # a normal answer
+    wait()
+    clock.now += 30  # a slow one
+    wait()
+    assert clock.slept == [0, 4, 0]
+
+
+def test_a_model_that_is_busy_gives_no_score_instead_of_a_bad_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], database_url: str
+) -> None:
+    class UsedUp(WordCountEmbeddings):
+        def embed_query(self, text: str) -> list[float]:
+            raise ModelRateLimitError("500 a day")
+
+    monkeypatch.setattr("sys.argv", ["eval.run", "--quick"])
+    monkeypatch.setattr("eval.run.get_settings", lambda: Settings(models="offline", database_url=database_url))
+    monkeypatch.setattr("eval.run.embedder_for", lambda _: UsedUp())
+    with pytest.raises(SystemExit) as stopped:
+        main()
+    assert stopped.value.code == NOT_SCORED
+    printed = capsys.readouterr().out
+    assert "NOT SCORED" in printed and "Right answer" not in printed
+
+
+def test_a_document_is_turned_into_vectors_once(tmp_path: Path) -> None:
+    asked: list[str] = []
+
+    class Counting(WordCountEmbeddings):
+        def embed(self, texts: list[str]) -> list[Any]:
+            asked.extend(texts)
+            return super().embed(texts)
+
+    file = tmp_path / "cache" / "vectors.json"
+    first = RememberedEmbeddings(Counting(), "model", file).embed(["a limit", "a claim", "a limit"])
+    again = RememberedEmbeddings(Counting(), "model", file).embed(["a limit", "a claim", "a limit"])
+    assert asked == ["a limit", "a claim"]
+    assert [e.vector for e in first] == [e.vector for e in again]
+    RememberedEmbeddings(Counting(), "another model", file).embed(["a limit"])  # its vectors mean something else
+    assert asked[2:] == ["a limit"]
+    assert "a claim" not in file.read_text("utf-8")
 
 
 # The numbers

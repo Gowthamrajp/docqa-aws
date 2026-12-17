@@ -13,6 +13,7 @@ out if the text it claims to rest on really is in the document.
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, TypedDict
 
+from langchain_core.exceptions import ModelAPIError, ModelConnectionError, ModelRateLimitError, ModelTimeoutError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
@@ -31,6 +32,9 @@ MAX_ATTEMPTS = 2  # the first answer and one repair
 MIN_QUOTE_CHARS = 10  # a shorter "quote", such as "the", would be found in any block
 # The provider stopped the model on purpose. Asking again would only repeat it. Capitals are Gemini's.
 BLOCKED = {"guardrail_intervened", "content_filtered", "refusal", "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"}
+
+# The provider has no answer right now: over a limit, too slow, unreachable or broken. Says nothing about the question.
+MODEL_BUSY = (ModelRateLimitError, ModelTimeoutError, ModelConnectionError, ModelAPIError)
 
 BLOCKED_QUESTION = "I can only answer questions about the documents."
 NOT_FOUND = "I couldn't find an answer to that in the documents."

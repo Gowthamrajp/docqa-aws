@@ -360,3 +360,22 @@ that the parts fit together, but they can't show a real answer.
   only asks again when a connection can't open, so `Reconnecting` makes both cases look alike to it. Calls also hung for a full
   minute, so the limit is now 20 seconds. A long run shows how far it is. The scores are in the README, and their main lesson is
   that the 40 questions are too easy.
+
+### 34. Real answers on every pull request, within a free limit (17 Dec 2026)
+
+The stand-ins in `ci.yml` can't notice a prompt that makes the model worse. Gemini's free API can, but it allows 15 questions a minute
+and 500 a day for the whole Google project, and the demo lives on the same 500.
+
+- **Options:** the full scored run on every push; only by hand; a short run on pull requests and the full one each week.
+- **Choice:** 12 questions without a judge when a pull request changes `app/`, `eval/` or the requirements, and all 40 with the judge
+  on Mondays or by hand. The 12 are the harder kinds: tables, two facts at once, rules to apply, and four things that the documents
+  don't say. Any wrong answer fails the check.
+- **How the limit is kept:** `scripts/gemini_budget.py` asks GitHub which runs started since midnight in California, when Google's day
+  begins, and refuses a run that would pass 120 questions. `eval/run.py` starts 10 questions a minute and waits before each one, so
+  the waiting isn't counted as a slow answer. One run goes at a time, for all branches.
+- **What was nearly missed:** the limit that ran out first wasn't the one for questions. Google turns 1,000 texts a day into vectors,
+  and reading in the three example documents takes 64, every time. Those vectors are now kept between runs (`eval/remember.py`).
+- **Busy is not wrong:** when Gemini is busy or over its limit, the result is "not scored", in grey. Green would be a lie, and red would
+  teach everyone to ignore red. A GitHub job can't end in grey by itself, so a second job gives the verdict and is skipped.
+- **Cost:** a grey check can hide a worse prompt until someone runs it again. A pull request from a fork is never scored, because it
+  must not get the key. And 12 questions are a smoke test: they say "not broken", not "good".
