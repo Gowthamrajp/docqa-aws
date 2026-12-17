@@ -2,7 +2,7 @@
 
 It needs a key from https://aistudio.google.com/api-keys and no card. scripts/gemini_key.py saves it in .env. Google may
 use what the free API gets to improve its products, so it is for the example documents and public ones, never for
-anyone's private files. The deployed app doesn't have it: its package isn't in requirements.txt.
+anyone's private files. On AWS only the public demo has it (infra/lib/public-demo.ts), with the key in Secrets Manager.
 """
 
 import os
@@ -17,16 +17,24 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
 
 from app.embed import DIMENSIONS, Embedded
+from app.limits import seconds_left
 from app.settings import Settings
 
 BATCH = 100  # the most texts Google takes in one call
 ATTEMPTS = 6  # waits of 1, 2, 4, 8 and 16 seconds: long enough for most of a minute's limit to come free again
 TIMEOUT_SECONDS = 20  # a normal call takes 1 to 6. Some hang on the free API, and asking again is quicker than waiting.
+# When the whole answer has a time limit. The last wait is then 4 to 5 seconds, so that is how far it can overrun.
+ATTEMPTS_IN_A_HURRY = 4
+TIMEOUT_IN_A_HURRY = 10  # Google refuses a request that gives it less
 
 ENV_FILE = Path(__file__).resolve().parent.parent / ".env"  # git ignores it, and the Lambda package leaves it out
 
 
 def api_key() -> str:
+    if arn := os.environ.get("GEMINI_SECRET_ARN"):  # on AWS
+        import boto3
+
+        return boto3.client("secretsmanager").get_secret_value(SecretId=arn)["SecretString"]
     from dotenv import load_dotenv
 
     load_dotenv(ENV_FILE)
@@ -39,9 +47,18 @@ def api_key() -> str:
 
 
 class Reconnecting(httpx2.HTTPTransport):
-    """Google's client asks again if a connection can't open, but not if it drops halfway. Now both look alike to it."""
+    """Google's client asks again if a connection can't open, but not if it drops halfway. Now both look alike to it.
+
+    It also keeps every attempt inside the time that is left for the whole answer (app/limits.py).
+    """
 
     def handle_request(self, request: httpx2.Request) -> httpx2.Response:
+        left = seconds_left()
+        if left <= 0:
+            raise ModelTimeoutError("no time left to ask Gemini again")
+        if left < TIMEOUT_SECONDS:
+            limits = request.extensions.get("timeout", {})
+            request.extensions["timeout"] = {name: min(limit or left, left) for name, limit in limits.items()}
         try:
             return super().handle_request(request)
         except (httpx2.ReadError, httpx2.WriteError, httpx2.RemoteProtocolError) as error:
@@ -98,12 +115,19 @@ def _tokens(embedding: Any) -> int:
     return int((embedding.statistics and embedding.statistics.token_count) or 0)
 
 
+def _patience(settings: Settings) -> tuple[int, int]:
+    if settings.answer_seconds:
+        return ATTEMPTS_IN_A_HURRY, TIMEOUT_IN_A_HURRY
+    return ATTEMPTS, TIMEOUT_SECONDS
+
+
 def gemini_embeddings(settings: Settings) -> GeminiEmbeddings:
     from google import genai
 
+    attempts, timeout = _patience(settings)
     options = {
-        "timeout": TIMEOUT_SECONDS * 1000,
-        "retry_options": {"attempts": ATTEMPTS},
+        "timeout": timeout * 1000,
+        "retry_options": {"attempts": attempts},
         "client_args": {"transport": Reconnecting()},
     }
     return GeminiEmbeddings(genai.Client(api_key=api_key(), http_options=options), settings.embedding_model_id)
@@ -122,10 +146,11 @@ def gemini_chat(settings: Settings, *, per_minute: int | None = None, **options:
         options["rate_limiter"] = InMemoryRateLimiter(requests_per_second=per_minute / 60)
     if "google_api_key" not in options:
         options["google_api_key"] = api_key()
+    attempts, timeout = _patience(settings)
     return GeminiChat(
         model=settings.chat_model_id,
-        max_retries=ATTEMPTS,
-        timeout=TIMEOUT_SECONDS,
+        max_retries=attempts,
+        timeout=timeout,
         client_args={"transport": Reconnecting()},
         **options,
     )

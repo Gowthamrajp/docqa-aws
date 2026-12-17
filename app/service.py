@@ -3,7 +3,7 @@
 from typing import Any
 
 from app.answer import Answer, bedrock_chat, build_graph
-from app.db import Database, connect
+from app.db import RESUME_WAIT_SECONDS, Database, connect
 from app.documents import Search, Strategy
 from app.embed import Embedder, titan
 from app.guardrails import Guard, RuleGuard, guard_for
@@ -45,7 +45,9 @@ class Service:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "Service":
-        return cls(connect(settings), embedder_for(settings), chat_for(settings), guard_for(settings))
+        # In a hurry, a third of the time is for a database that is waking up. The page asks again if that isn't enough.
+        wait = min(RESUME_WAIT_SECONDS, (settings.answer_seconds or 60) / 3)
+        return cls(connect(settings, wait), embedder_for(settings), chat_for(settings), guard_for(settings))
 
     def ask(
         self, question: str, *, workspace_id: str, strategy: Strategy = "fixed", search: Search = "vector", k: int = 5

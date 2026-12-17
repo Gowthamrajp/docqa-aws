@@ -11,6 +11,7 @@ import { CHAT_MODEL_ID, EMBEDDING_MODEL_ID, grantModels } from './bedrock';
 import { AppDatabase, Database } from './database';
 import { ExpressDatabase } from './express-database';
 import { Guardrail } from './guardrail';
+import { DEMO_ENVIRONMENT, PublicDemo } from './public-demo';
 import { pythonAppCode } from './python-asset';
 import { DocumentStore } from './storage';
 
@@ -19,6 +20,8 @@ export interface DocqaStackProps extends cdk.StackProps {
   readonly stage: string;
   /** "standard" makes the database here. "express" uses the one that an account on AWS's Free plan is limited to. */
   readonly database?: 'standard' | 'express';
+  /** A page for everyone, with answers from Google's free Gemini API instead of Bedrock. See public-demo.ts. */
+  readonly publicDemo?: boolean;
 }
 
 /** The FastAPI app on an arm64 Lambda behind an API Gateway HTTP API, its Aurora database, and the documents bucket. */
@@ -30,7 +33,7 @@ export class DocqaStack extends cdk.Stack {
 
   constructor(scope: Construct, id: string, props: DocqaStackProps) {
     super(scope, id, props);
-    const { stage } = props;
+    const { stage, publicDemo = false } = props;
     const runtime = lambda.Runtime.PYTHON_3_13; // keep in step with PYTHON_VERSION in scripts/build_lambda.py
     const keepData = stage === 'prod';
 
@@ -48,22 +51,27 @@ export class DocqaStack extends cdk.Stack {
     });
 
     // A role with only what the function needs: its log group, this database, two models and the guardrail. No managed
-    // policies, and no access to the documents bucket: answering never reads the PDFs.
+    // policies, and no access to the documents bucket: answering never reads the PDFs. The public demo gets no models
+    // here, so whatever happens on its page, it can't spend anything on Bedrock.
     const role = new iam.Role(this, 'ApiFunctionRole', {
       assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
       description: `docqa ${stage} API function`,
     });
     fnLogs.grantWrite(role); // logs:CreateLogStream and logs:PutLogEvents on this log group only
     database.grantDataApiAccess(role);
-    grantModels(role);
-    guardrail.grantApply(role);
+    if (!publicDemo) {
+      grantModels(role);
+      guardrail.grantApply(role);
+    }
 
     const fn = new lambda.Function(this, 'ApiFunction', {
       runtime,
       architecture: lambda.Architecture.ARM_64,
       handler: 'app.handler.handler',
-      code: pythonAppCode(runtime),
-      memorySize: 1024, // Lambda's CPU grows with its memory, and loading LangChain on the first question is CPU work
+      code: pythonAppCode(runtime, publicDemo),
+      // Lambda's CPU grows with its memory, and loading LangChain on the first question is CPU work. 1769 MB is one whole
+      // CPU. The demo takes it because its first visitor may wait for the database as well.
+      memorySize: publicDemo ? 1769 : 1024,
       timeout: cdk.Duration.seconds(29), // just under the HTTP API's 30-second integration limit
       role,
       logGroup: fnLogs,
@@ -74,10 +82,14 @@ export class DocqaStack extends cdk.Stack {
         DB_CLUSTER_ARN: database.clusterArn,
         DB_SECRET_ARN: database.secretArn, // where the login is, not the login itself
         DB_NAME: Database.NAME,
-        CHAT_MODEL_ID,
-        EMBEDDING_MODEL_ID,
-        GUARDRAIL_ID: guardrail.id,
-        GUARDRAIL_VERSION: guardrail.version,
+        ...(publicDemo
+          ? DEMO_ENVIRONMENT
+          : {
+              CHAT_MODEL_ID,
+              EMBEDDING_MODEL_ID,
+              GUARDRAIL_ID: guardrail.id,
+              GUARDRAIL_VERSION: guardrail.version,
+            }),
       },
       description: `docqa ${stage}: FastAPI on Lambda through Mangum`,
     });
@@ -85,6 +97,8 @@ export class DocqaStack extends cdk.Stack {
       id: 'AwsSolutions-L1',
       reason: 'Python 3.13 matches the interpreter used locally and in CI; move up when they do (see DECISIONS.md).',
     });
+
+    if (publicDemo) new PublicDemo(this, 'PublicDemo', { stage, fn });
 
     const api = new apigwv2.HttpApi(this, 'HttpApi', {
       apiName: `docqa-${stage}`,
