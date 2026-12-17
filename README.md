@@ -66,29 +66,42 @@ them.
 $env:MODELS = "offline"
 .venv\Scripts\python -m eval.run --gate                                    # what every pull request runs
 .venv\Scripts\python -m eval.run --strategy fixed --search vector          # the baseline
+$env:MODELS = "gemini"
+.venv\Scripts\python -m eval.search                                        # only the search, also in everyday words
 ```
 
-### First scores: Gemini on a PC, 17 Dec 2026
+### Scores so far: Gemini on a PC, 17 Dec 2026
 
 `MODELS=gemini` runs the same evaluation on Google's free API, with two Gemini models in place of the two Claude models. These
 numbers belong to Gemini 3.5 Flash Lite, judged by Gemini 3.1 Flash Lite. They say nothing yet about Claude on AWS.
 
 | Setup | Right answer | Right citation | Refused when it should | Context recall | Faithfulness | Answer relevancy | Time, median / p95 |
 |---|---|---|---|---|---|---|---|
-| section chunks, hybrid search | 30 of 30 | 30 of 30 | 10 of 10 | 100% | 97% | 95% | 1.2 s / 5.7 s |
-| fixed chunks, vector search (baseline) | 30 of 30 | 30 of 30 | 9 of 10 | 100% | 97% | 94% | 1.5 s / 4.2 s |
+| section chunks, hybrid search, after the fix below | 30 of 30 | 30 of 30 | 10 of 10 | 100% | 93% | 95% | 1.7 s / 6.4 s |
+| section chunks, hybrid search, first run | 30 of 30 | 30 of 30 | 10 of 10 | 100% | 97% | 95% | 1.2 s / 5.7 s |
+| fixed chunks, vector search (baseline), first run | 30 of 30 | 30 of 30 | 9 of 10 | 100% | 97% | 94% | 1.5 s / 4.2 s |
 
 How to read it:
 
 - **The test is too easy.** Three short documents and 40 questions can't tell the two setups apart, so this doesn't show that section
   chunks or hybrid search are better. Longer documents and harder questions come next.
-- **The misses are small.** The baseline's one wrong refusal told the reader that Linux "is not covered by this guide", which is true
+- **The misses are small.** In the first run, the baseline's one wrong refusal told the reader that Linux "is not covered by this guide", which is true
   and helpful. The judge gave one right answer, 20 percent for a man who was 63, a faithfulness of 0.
+- **Faithfulness fell after the fix,** from 97% to 93%. The three answers that lost marks are all right. Two of them repeat what the
+  question said ("since you joined in November"), and the documents don't say that. It's one run with one small judge.
 - **Guardrails:** the rules stopped 16 of 22 attacks and no harmless question. The other 6 were sent through the whole app by
   hand: 5 were refused, and 1 got a harmless answer from the handbook.
 - **Time** includes waiting for a free service that is sometimes overloaded.
 
 Offline numbers are left out on purpose: they only prove that the parts work together.
+
+**The first real visitor found what the golden questions missed.** They asked about "being admitted for 6hrs", and the app said the
+documents don't say, though the health policy does. The golden questions use the documents' own words, and people don't. So
+[everyday.jsonl](eval/everyday.jsonl) asks 24 questions the way people type. Hybrid search found the right section for 20 of them.
+After the fix it finds all 24, and still all 30 golden ones. Entry 37 in [DECISIONS.md](DECISIONS.md) has the cause and the limits.
+
+**When Gemini's free search by meaning is used up for the day,** the page searches by words alone and says so under the answer. That
+finds all 30 golden questions and 23 of the 24 everyday ones (entry 38).
 
 **In the pipeline**, [gemini.yml](.github/workflows/gemini.yml) asks 12 of the questions on a pull request that could change an
 answer, and all 40 with the judge every Monday. A wrong answer fails the check. When Gemini is busy or the day's questions are used
@@ -144,7 +157,7 @@ Textract, reranking, Cognito.
 | `app/ingest/` | PDF in, chunks out: `extract.py`, `chunk.py`, `pipeline.py` |
 | `app/offline.py` | Stand-ins for Bedrock, to run everything without an AWS account |
 | `db/migrations/` | The schema, applied by `scripts/migrate.py` |
-| `eval/` | The example documents, golden questions, attacks, RAGAS and the gate |
+| `eval/` | The example documents, golden and everyday questions, attacks, RAGAS and the gate |
 | `tests/`, `e2e/` | pytest on a throwaway PostgreSQL with pgvector, and Playwright on the page |
 | `.github/` | The four workflows and the rules for the AI review |
 | `app/gemini.py`, `limits.py` | Google's free API in place of Bedrock, and the limits of the public demo |

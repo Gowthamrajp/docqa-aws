@@ -1,7 +1,7 @@
 from app.db import PostgresDatabase
 from app.documents import Block, Chunk, Extraction
 from app.embed import DIMENSIONS
-from app.store import EmbeddedChunk, find_document, hybrid_search, locate, save_document, search
+from app.store import EmbeddedChunk, find_document, hybrid_search, locate, save_document, search, word_search
 
 
 def direction(*weights: float) -> list[float]:
@@ -105,6 +105,15 @@ def test_hybrid_search_stays_inside_the_workspace_and_strategy(db: PostgresDatab
     assert [p.text for p in hybrid_search(db, workspace_id="mine", strategy="section", **where)] == [
         "The premium is low."
     ]
+
+
+def test_word_search_needs_no_vector_and_stays_inside_the_workspace_and_strategy(db: PostgresDatabase) -> None:
+    save_texts(db, "theirs", "The secret premium is high.")
+    save_texts(db, "mine", "The premium is low.", "Claims close in May.", strategy="section")
+    where = {"question": "What is the premium?", "k": 5}
+    assert word_search(db, workspace_id="mine", strategy="fixed", **where) == []
+    found = word_search(db, workspace_id="mine", strategy="section", **where)
+    assert [(p.text, p.distance) for p in found] == [("The premium is low.", None)]
 
 
 def test_hybrid_search_still_works_when_no_word_matches(db: PostgresDatabase) -> None:

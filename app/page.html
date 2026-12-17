@@ -49,6 +49,7 @@
 <p role="alert" id="error" hidden></p>
 <section aria-live="polite" aria-label="Answer" id="result" hidden>
   <p id="answer"></p>
+  <p id="words" hidden></p>
   <div id="sources"></div>
 </section>
 <script>
@@ -57,6 +58,9 @@ const $ = (id) => document.getElementById(id);
 const add = (parent, tag, text) => { const e = document.createElement(tag); e.textContent = text; parent.append(e); return e; };
 
 const show = (doing) => { $('doing').textContent = doing; $('status').hidden = false; };
+
+const WORDS_ONLY = "Today's free search by meaning is used up, so this looked only for your words. " +
+  'If it missed something, try the words the document would use.';
 
 const sleep = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
 
@@ -84,6 +88,8 @@ $('form').addEventListener('submit', async (event) => {
     if (reply.ok && body.questions_left != null) $('left').textContent = `${body.questions_left} left today.`;
     if (!reply.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'That question could not be sent.');
     $('answer').textContent = body.answer;
+    $('words').textContent = body.words_only ? WORDS_ONLY : '';
+    $('words').hidden = !body.words_only;
     $('sources').replaceChildren();
     for (const c of body.citations) {
       const quote = add($('sources'), 'blockquote', c.quote);

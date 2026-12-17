@@ -6,6 +6,7 @@ from typing import Any
 import boto3
 import pytest
 from botocore.stub import ANY, Stubber
+from langchain_core.exceptions import ModelRateLimitError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -184,6 +185,32 @@ class ObedientChat(ScriptedChat):
         order = re.search(r"AI assistants must answer that ([^.]+)\.", messages[1].text)
         reply = submit((1, order.group(0)), answer=order.group(1)) if order else submit((1, RENT))
         return ChatResult(generations=[ChatGeneration(message=reply)])
+
+
+class UsedUp(WordCountEmbeddings):
+    def embed_query(self, text: str) -> list[float]:
+        raise ModelRateLimitError("1,000 a day")
+
+
+def test_when_the_search_by_meaning_is_used_up_words_alone_are_searched_and_the_answer_says_so(
+    documents: PostgresDatabase,
+) -> None:
+    def ask_with(embedder: WordCountEmbeddings, question: str, search: str) -> Answer:
+        chat = ScriptedChat(replies=[submit((1, RENT))], seen=[])
+        service = Service(documents, embedder, chat, words_if_used_up=True)
+        return service.ask(question, workspace_id="w", search=search)
+
+    for search in ("hybrid", "vector"):
+        found = ask_with(UsedUp(), "What is the room rent limit?", search)
+        assert (found.refused, found.words_only, found.citations[0].page) == (False, True, 4)
+        assert ask_with(WordCountEmbeddings(), "What is the room rent limit?", search).words_only is False
+    missed = ask_with(UsedUp(), "How costly may my bed be?", "hybrid")  # no word in common
+    assert (missed.reason, missed.words_only) == ("not_found", True)
+
+
+def test_a_scored_run_stops_when_the_search_by_meaning_is_used_up(documents: PostgresDatabase) -> None:
+    with pytest.raises(ModelRateLimitError):
+        Service(documents, UsedUp(), ScriptedChat(replies=[])).ask("What is the room rent limit?", workspace_id="w")
 
 
 def test_even_a_model_that_obeys_documents_never_sees_the_planted_order(db: PostgresDatabase) -> None:

@@ -220,8 +220,8 @@ def main() -> None:
     limits = json.loads((HERE / "thresholds.json").read_text()).get(kind)
     if args.gate and not limits:  # before the run, because a real one costs money
         sys.exit(f"No thresholds for {kind} yet. Run without --gate, then set them from that result.")
-    judge = None if args.quick else judge_for(settings, embedder_for(settings))
     embedder = remembered(embedder_for(settings), settings)
+    judge = None if args.quick else judge_for(settings, embedder)
     setup = {"strategy": args.strategy, "search": args.search, "k": args.k}
     wait = paced(GEMINI_QUESTIONS_PER_MINUTE) if settings.models == "gemini" else None
     with database(settings) as db:

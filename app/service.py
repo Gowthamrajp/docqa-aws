@@ -39,15 +39,20 @@ def chat_for(settings: Settings) -> Any:
 
 
 class Service:
-    def __init__(self, db: Database, embedder: Embedder, chat: Any, guard: Guard | None = None):
+    def __init__(
+        self, db: Database, embedder: Embedder, chat: Any, guard: Guard | None = None, *, words_if_used_up: bool = False
+    ):
+        """words_if_used_up: go on with words alone when no question can be turned into a vector. Off for a scored run,
+        which would otherwise score another search than the one it names."""
         self.db = db
-        self._graph = build_graph(db, embedder, chat, guard or RuleGuard())
+        self._graph = build_graph(db, embedder, chat, guard or RuleGuard(), words_if_used_up=words_if_used_up)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "Service":
         # In a hurry, a third of the time is for a database that is waking up. The page asks again if that isn't enough.
         wait = min(RESUME_WAIT_SECONDS, (settings.answer_seconds or 60) / 3)
-        return cls(connect(settings, wait), embedder_for(settings), chat_for(settings), guard_for(settings))
+        parts = connect(settings, wait), embedder_for(settings), chat_for(settings), guard_for(settings)
+        return cls(*parts, words_if_used_up=True)
 
     def ask(
         self, question: str, *, workspace_id: str, strategy: Strategy = "fixed", search: Search = "vector", k: int = 5

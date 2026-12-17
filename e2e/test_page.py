@@ -41,6 +41,22 @@ def test_a_sign_shows_that_the_next_answer_is_coming_and_the_old_one_is_gone(ask
     expect(ask_page.button).to_be_enabled()
 
 
+def test_an_answer_found_by_words_alone_says_so(ask_page: AskPage) -> None:
+    note = ask_page.page.get_by_text("search by meaning is used up")
+
+    def by_words(route: Route) -> None:
+        reply = route.fetch()
+        route.fulfill(response=reply, json={**reply.json(), "words_only": True})
+
+    ask_page.page.route("**/ask", by_words)
+    ask_page.ask("How many weeks of paid leave does the birth mother get?")
+    expect(note).to_be_visible()
+    ask_page.page.unroute("**/ask")
+    ask_page.ask("What is the notice period after probation?")
+    expect(ask_page.answer).to_contain_text("notice period")
+    expect(note).to_have_count(0)
+
+
 def test_a_busy_service_says_what_to_do_and_keeps_the_question(ask_page: AskPage) -> None:
     body = json.dumps({"detail": "The model is busy. Try again shortly."})
     ask_page.page.route("**/ask", lambda r: r.fulfill(status=503, content_type="application/json", body=body))

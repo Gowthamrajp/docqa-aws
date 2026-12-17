@@ -18,7 +18,7 @@ class Passage:
     section_path: str
     kind: str
     text: str
-    distance: float  # cosine distance: 0 is the same direction, 2 is opposite
+    distance: float | None  # cosine distance: 0 is the same direction, 2 is opposite. None if only words were compared
 
 
 @dataclass(frozen=True)
@@ -159,6 +159,19 @@ def hybrid_search(
                 "k": k,
             },
         )
+    return [Passage(**row) for row in rows]
+
+
+def word_search(db: Database, *, workspace_id: str, strategy: Strategy, question: str, k: int) -> list[Passage]:
+    """The k best by words alone, for a question that can't be turned into a vector. It misses other wordings."""
+    rows = db.execute(
+        "WITH asked AS (SELECT replace(plainto_tsquery('english', :question)::text, '&', '|')::tsquery AS terms) "
+        "SELECT c.document_id::text AS document_id, d.title AS document, c.page_start, c.page_end, c.section_path, "
+        "c.kind, c.text, NULL AS distance FROM asked, chunks c JOIN documents d ON d.id = c.document_id "
+        "WHERE c.workspace_id = :workspace_id AND c.strategy = :strategy AND words @@ terms "
+        "ORDER BY ts_rank(words, terms) DESC, c.position, c.text LIMIT :k",
+        {"workspace_id": workspace_id, "strategy": strategy, "question": question, "k": k},
+    )
     return [Passage(**row) for row in rows]
 
 

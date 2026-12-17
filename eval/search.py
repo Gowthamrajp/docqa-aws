@@ -27,7 +27,7 @@ FILES = {"golden": "golden.jsonl", "everyday": "everyday.jsonl"}
 def main(k: int = 5) -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     settings = get_settings()
-    embedder = remembered(embedder_for(settings), settings)
+    embedder = remembered(embedder_for(settings), settings, questions=True)
     cases = [(name, case) for name, file in FILES.items() for case in rows(file) if case["evidence"]]
     vectors = {case["question"]: embedder.embed_query(case["question"]) for _, case in cases}
     with database(settings) as db:
