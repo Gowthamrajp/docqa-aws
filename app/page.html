@@ -3,59 +3,124 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Ask in plain words. Every answer comes with the quote and page it was found on.">
+<meta name="api" content="">
 <title>docqa: ask the documents</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23013626'/%3E%3Cpath d='M3 5h10M3 11h6' stroke='%23fff' stroke-width='1.6'/%3E%3Cpath d='M3 8h10' stroke='%23f5e368' stroke-width='2.6'/%3E%3C/svg%3E">
 <style>
-  :root { color-scheme: light dark; --line: color-mix(in srgb, CanvasText 20%, Canvas); }
-  body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 3rem auto; padding: 0 1rem; }
-  h1 { font-size: 1.5rem; margin: 0 0 1.5rem; }
-  label { display: block; font-weight: 600; margin-bottom: .25rem; }
-  textarea, select, button { font: inherit; padding: .5rem .6rem; border: 1px solid var(--line); border-radius: 6px; }
-  textarea { width: 100%; box-sizing: border-box; resize: vertical; }
-  .row { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; margin: .75rem 0 2rem; }
-  button { background: #1a56c4; color: #fff; border-color: #1a56c4; padding-inline: 1.25rem; }
-  button:disabled { opacity: .5; }
-  blockquote { margin: .75rem 0; padding: .25rem 0 .25rem .9rem; border-left: 3px solid var(--line); }
-  cite { display: block; font-style: normal; font-size: .9rem; opacity: .75; }
-  [role=alert] { color: #b3261e; }
-  .spin { display: inline-block; width: 1em; height: 1em; margin-right: .5em; vertical-align: -.15em; box-sizing: border-box;
-    border: 2px solid var(--line); border-top-color: CanvasText; border-radius: 50%; animation: spin .8s linear infinite; }
+  /* Paper, ink, one green for the button, and a highlighter that marks quoted evidence and nothing else. */
+  :root {
+    color-scheme: light dark;
+    --paper: #fff8f1; --card: #fff; --shade: #f8eedd; --line: #ded4c3; --edge: #85796a;
+    --ink: #1f1b16; --soft: #5d564b; --green: #013626; --on-green: #fff; --mark: #f5e368; --red: #a3211b;
+    --serif: Charter, "Bitstream Charter", "Sitka Text", Cambria, "Noto Serif", serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #1a1814; --card: #24211c; --shade: #24211c; --line: #3d382f; --edge: #8d8272;
+      --ink: #f1eadd; --soft: #b8ae9e; --green: #a5d8bf; --on-green: #0c2119; --mark: #f0dc5c; --red: #ffb4a9;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 42rem; padding: 0 1.25rem 3rem; background: var(--paper); color: var(--ink);
+    font: 1rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: inherit; text-underline-offset: .2em; }
+  :focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  body:not(.gemini) .gemini-only { display: none; }
+
+  header { display: flex; justify-content: space-between; align-items: baseline; padding: 1.1rem 0 .9rem;
+    border-bottom: 1px solid var(--line); font-size: .9rem; }
+  header strong { font-size: 1rem; }
+  h1 { font: 600 clamp(2.1rem, 7vw, 2.9rem)/1.1 var(--serif); letter-spacing: -.01em; margin: 2.75rem 0 .6rem; }
+  .lead { margin: 0 0 1.5rem; color: var(--soft); max-width: 34rem; }
+
+  .box { background: var(--card); border: 1px solid var(--edge); border-radius: 8px; padding: .35rem; }
+  .box:focus-within { border-color: var(--green); box-shadow: 0 0 0 1px var(--green); }
+  .box label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  textarea { display: block; width: 100%; min-height: 4.2rem; max-height: 16rem; padding: .65rem .75rem; border: 0; outline: 0;
+    resize: none; field-sizing: content; background: none; color: inherit; font: inherit; font-size: 1.1rem; }
+  textarea::placeholder { color: var(--soft); opacity: 1; }
+  .send { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0 .3rem .3rem .75rem; }
+  .send small { color: var(--soft); font-size: .85rem; line-height: 1.35; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  #ask { margin-left: auto; padding: .5rem 1.5rem; border: 0; border-radius: 6px; background: var(--green); color: var(--on-green);
+    font-weight: 600; }
+  #ask:hover { filter: brightness(1.25); }
+  #ask:disabled { opacity: .45; cursor: default; filter: none; }
+
+  .examples { list-style: none; margin: .75rem 0 0; padding: 0; display: grid; gap: .4rem; }
+  .examples button { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem; width: 100%; padding: .55rem .75rem;
+    border: 1px solid var(--line); border-radius: 6px; background: var(--shade); text-align: left; font-size: .95rem; }
+  .examples button:hover { border-color: var(--edge); }
+  .examples small { color: var(--soft); font-size: .85rem; line-height: 1.75; }
+
+  [role=status], [role=alert] { margin: 1.75rem 0 0; }
+  [role=alert] { color: var(--red); }
+  .spin { display: inline-block; width: 1em; height: 1em; margin-right: .6em; vertical-align: -.12em; border: 2px solid var(--line);
+    border-top-color: var(--ink); border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(1turn); } }
-  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
-  #limits { margin: -1.25rem 0 2rem; font-size: .9rem; opacity: .75; }
-  aside { margin: 0 0 1.5rem; padding: .1rem 1rem; border: 1px solid var(--line); border-radius: 6px; font-size: .95rem; }
+
+  #shown { margin-top: 2rem; padding-top: 1.5rem; border-top: 1px solid var(--line); scroll-margin-top: 1rem; }
+  #asked { margin: 0 0 .35rem; color: var(--soft); font-size: .95rem; }
+  #answer { margin: 0; font: 500 clamp(1.35rem, 4.6vw, 1.65rem)/1.35 var(--serif); text-wrap: pretty; }
+  #shown[data-refused=true] #answer { color: var(--soft); }
+  #words { margin: .75rem 0 0; color: var(--soft); font-size: .9rem; }
+  h2 { margin: 1.75rem 0 .6rem; font-size: 1rem; }
+  blockquote { margin: 0 0 .75rem; padding: 1rem 1.1rem .7rem; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  mark { background: var(--mark); color: #1f1b16; padding: .1em .15em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+  cite { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem; margin-top: .85rem; padding-top: .55rem;
+    border-top: 1px solid var(--line); font-style: normal; font-size: .85rem; color: var(--soft); }
+  cite b { color: var(--ink); font-weight: 600; }
+
+  footer { margin-top: 2.75rem; padding-top: .9rem; border-top: 1px solid var(--line); color: var(--soft); font-size: .85rem; }
+  footer p { margin: 0 0 .5rem; }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
 </style>
 </head>
 <body>
-<h1>Ask the documents</h1>
-<aside id="gemini" hidden>
-  <p>The documents are made-up examples: an employee handbook, a health insurance policy and a guide to security software. Try
-    “How many weeks of paid leave does the birth mother get?”</p>
-  <p><strong>Type nothing private.</strong> Questions go to Google's free Gemini service. Google may use them to improve its
-    products, and people there may read them. This page itself doesn't save them. For people aged 18 and over.</p>
-</aside>
-<form id="form">
-  <label for="question">Question</label>
-  <textarea id="question" rows="2" minlength="3" maxlength="1000" required></textarea>
-  <div class="row">
-    <div><label for="search">Search</label>
-      <select id="search"><option value="hybrid">Meaning and words</option><option value="vector">Meaning only</option></select></div>
-    <div><label for="strategy">Chunks</label>
-      <select id="strategy"><option value="section">By section</option><option value="fixed">Fixed size</option></select></div>
-    <button id="ask">Ask</button>
+<header><strong>docqa</strong> <a href="https://github.com/Gowthamrajp/docqa-aws">Code on GitHub</a></header>
+<main>
+  <h1>Ask the documents.</h1>
+  <p class="lead">Every answer comes with the quote and page it was found on. If the documents don't say, it tells you so.</p>
+  <form id="form">
+    <div class="box">
+      <label for="question">Question</label>
+      <textarea id="question" rows="2" minlength="3" maxlength="1000" placeholder="Ask a question in plain words" required></textarea>
+      <div class="send">
+        <small class="gemini-only">Type nothing private. Questions go to Google.</small>
+        <button id="ask">Ask</button>
+      </div>
+    </div>
+  </form>
+  <ul class="examples" id="examples" aria-label="Example questions">
+    <li><button type="button"><span>How many weeks of paid leave does the birth mother get?</span> <small>Employee handbook</small></button></li>
+    <li><button type="button"><span>Can I claim for a 6-hour hospital stay?</span> <small>Health insurance policy</small></button></li>
+    <li><button type="button"><span>How long are events kept on the device?</span> <small>Security software guide</small></button></li>
+  </ul>
+  <p role="status" id="status" hidden><span class="spin" aria-hidden="true"></span><span id="doing"></span></p>
+  <p role="alert" id="error" hidden></p>
+  <div id="shown" hidden>
+    <p id="asked"></p>
+    <section aria-live="polite" aria-label="Answer">
+      <p id="answer"></p>
+      <p id="words" hidden></p>
+      <div id="sources"></div>
+    </section>
   </div>
-</form>
-<p id="limits" hidden><span></span> <strong id="left"></strong></p>
-<p role="status" id="status" hidden><span class="spin" aria-hidden="true"></span><span id="doing"></span></p>
-<p role="alert" id="error" hidden></p>
-<section aria-live="polite" aria-label="Answer" id="result" hidden>
-  <p id="answer"></p>
-  <p id="words" hidden></p>
-  <div id="sources"></div>
-</section>
+</main>
+<footer>
+  <p>The documents are made-up examples.</p>
+  <p class="gemini-only">Google's free Gemini service writes the answers. Google may use questions to improve its products,
+    and people there may read them. This page itself doesn't save them. For people aged 18 and over.</p>
+  <p id="limits" hidden><span></span> <strong id="left"></strong></p>
+</footer>
 <script>
 const $ = (id) => document.getElementById(id);
 // textContent everywhere, never innerHTML: the answer and the quotes come from files that anyone may have written.
-const add = (parent, tag, text) => { const e = document.createElement(tag); e.textContent = text; parent.append(e); return e; };
+const add = (parent, tag, text = '') => { const e = document.createElement(tag); e.textContent = text; parent.append(e); return e; };
+
+const API = document.querySelector('meta[name=api]').content; // empty on the app's own page: it asks the address it came from
 
 const show = (doing) => { $('doing').textContent = doing; $('status').hidden = false; };
 
@@ -64,11 +129,15 @@ const WORDS_ONLY = "Today's free search by meaning is used up, so this looked on
 
 const sleep = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
 
+const intoView = (element) => element.scrollIntoView({
+  block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+});
+
 async function send(question) {
   const body = JSON.stringify(question);
   const headers = { 'Content-Type': 'application/json' };
   for (let attempt = 1; ; attempt++) {
-    const reply = await fetch('/ask', { method: 'POST', headers, body });
+    const reply = await fetch(`${API}/ask`, { method: 'POST', headers, body });
     // A short wait means that the database is waking up. For a busy model it is longer, and then a person decides.
     const wait = Number(reply.headers.get('Retry-After'));
     if (reply.status !== 503 || wait < 1 || wait > 10 || attempt === 4) return reply;
@@ -77,33 +146,61 @@ async function send(question) {
   }
 }
 
+function showSources(citations) {
+  $('sources').replaceChildren();
+  if (citations.length) add($('sources'), 'h2', 'Where it says so');
+  for (const c of citations) {
+    const quote = add($('sources'), 'blockquote');
+    add(quote, 'mark', c.quote);
+    const from = add(quote, 'cite');
+    add(from, 'b', c.document);
+    from.append(' '); // for screen readers and copied text
+    add(from, 'span', `page ${c.page}${c.section ? `, section ${c.section.split(' > ').pop()}` : ''}`);
+  }
+}
+
 $('form').addEventListener('submit', async (event) => {
   event.preventDefault();
+  if ($('ask').disabled) return; // a second request would pay for the same question twice
+  const question = $('question').value.trim();
   $('ask').disabled = true;
-  $('error').hidden = $('result').hidden = true;
+  $('error').hidden = $('shown').hidden = true;
   show('Reading the documents. This usually takes a few seconds.');
+  intoView($('status'));
   try {
-    const reply = await send({ question: $('question').value, search: $('search').value, strategy: $('strategy').value });
+    const reply = await send({ question });
     const body = await reply.json().catch(() => ({}));
     if (reply.ok && body.questions_left != null) $('left').textContent = `${body.questions_left} left today.`;
     if (!reply.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'That question could not be sent.');
+    $('asked').textContent = question;
     $('answer').textContent = body.answer;
     $('words').textContent = body.words_only ? WORDS_ONLY : '';
     $('words').hidden = !body.words_only;
-    $('sources').replaceChildren();
-    for (const c of body.citations) {
-      const quote = add($('sources'), 'blockquote', c.quote);
-      add(quote, 'cite', `${c.document}, page ${c.page}${c.section ? `, ${c.section}` : ''}`);
-    }
-    $('result').dataset.refused = body.refused;
-    $('result').hidden = false;
+    showSources(body.citations);
+    $('shown').dataset.refused = body.refused;
+    $('shown').hidden = false;
   } catch (error) {
-    $('error').textContent = error instanceof TypeError ? 'The service did not answer. Is it running?' : error.message;
+    $('error').textContent = error instanceof TypeError ? "The service didn't answer. Try again in a minute." : error.message;
     $('error').hidden = false;
   } finally {
     $('status').hidden = true;
     $('ask').disabled = false;
+    intoView($('error').hidden ? $('shown') : $('error'));
   }
+});
+
+// Enter sends, as in a search box. Shift and Enter makes a new line.
+$('question').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  event.preventDefault();
+  $('form').requestSubmit();
+});
+
+$('examples').addEventListener('click', (event) => {
+  const example = event.target.closest('button')?.querySelector('span');
+  if (!example || $('ask').disabled) return;
+  $('question').value = example.textContent;
+  $('form').requestSubmit();
 });
 </script>
 </body>

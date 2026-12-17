@@ -4,6 +4,8 @@ import json
 
 from playwright.sync_api import Route, expect
 
+from app.page import render
+from app.settings import Settings
 from e2e.conftest import AskPage
 
 
@@ -11,7 +13,7 @@ def test_an_answer_shows_its_quote_with_document_and_page(ask_page: AskPage) -> 
     ask_page.ask("How many weeks of paid leave does the birth mother get?")
     expect(ask_page.answer).to_contain_text("26 weeks of paid leave")
     expect(ask_page.quotes).to_have_count(1)
-    expect(ask_page.quotes).to_contain_text("Meridian Employee Handbook, page")
+    expect(ask_page.quotes).to_contain_text("Meridian Employee Handbook page 2")
 
 
 def test_a_question_outside_the_documents_is_refused_without_a_source(ask_page: AskPage) -> None:
@@ -103,8 +105,48 @@ def test_markup_in_a_document_is_shown_as_text_and_never_runs(ask_page: AskPage)
 def test_the_whole_page_works_from_the_keyboard(ask_page: AskPage) -> None:
     ask_page.question.focus()
     ask_page.page.keyboard.type("What is the notice period after probation?")
-    for _ in range(3):  # search, chunks, button
-        ask_page.page.keyboard.press("Tab")
+    ask_page.page.keyboard.press("Tab")
     expect(ask_page.button).to_be_focused()
     ask_page.page.keyboard.press("Enter")
     expect(ask_page.answer).to_contain_text("notice period")
+
+
+def test_enter_sends_the_question_and_shift_enter_makes_a_new_line(ask_page: AskPage) -> None:
+    ask_page.question.press_sequentially("What is the notice period")
+    ask_page.question.press("Shift+Enter")
+    ask_page.question.press_sequentially("after probation?")
+    expect(ask_page.question).to_have_value("What is the notice period\nafter probation?")
+    expect(ask_page.answer).to_be_hidden()
+    ask_page.question.press("Enter")
+    expect(ask_page.answer).to_contain_text("notice period")
+
+
+def test_each_example_question_is_answered_from_the_document_it_names(ask_page: AskPage) -> None:
+    examples = ask_page.page.get_by_role("list", name="Example questions").get_by_role("button")
+    expect(examples).to_have_count(3)
+    titles = {
+        "Employee handbook": "Handbook",
+        "Health insurance policy": "Health Policy",
+        "Security software guide": "Guide",
+    }
+    for number, (document, title) in enumerate(titles.items()):
+        expect(examples.nth(number)).to_contain_text(document)
+        examples.nth(number).click()
+        expect(ask_page.quotes.first).to_contain_text(title)
+
+
+def test_the_shared_page_asks_the_demo_at_its_own_address(ask_page: AskPage) -> None:
+    asked: list[str] = []
+    body = {"answer": "Yes.", "citations": [], "confidence": "high", "refused": False}
+
+    def answer(route: Route) -> None:
+        asked.append(route.request.url)
+        route.fulfill(json=body, headers={"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*"})
+
+    html = render(Settings(), api="https://demo.test/")
+    ask_page.page.route("https://pages.test/", lambda r: r.fulfill(body=html, content_type="text/html"))
+    ask_page.page.route("https://demo.test/ask", answer)
+    ask_page.page.goto("https://pages.test/")
+    ask_page.ask("Is it covered?")
+    expect(ask_page.answer).to_have_text("Yes.")
+    assert asked[-1] == "https://demo.test/ask"

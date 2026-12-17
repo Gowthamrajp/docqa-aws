@@ -70,7 +70,7 @@ class AskPage:
 
     def __init__(self, page: Page):
         self.page = page
-        self.question = page.get_by_label("Question")
+        self.question = page.get_by_label("Question", exact=True)
         self.button = page.get_by_role("button", name="Ask")
         self.answer = page.get_by_role("region", name="Answer")
         self.quotes = self.answer.get_by_role("blockquote")

@@ -96,7 +96,7 @@ def test_a_question_is_neither_logged_nor_stored(
 
 def test_the_public_page_says_where_questions_go_and_hides_the_rest_of_the_app(public: TestClient) -> None:
     page = public.get("/").text
-    assert '<aside id="gemini">' in page
+    assert '<body class="gemini">' in page
     for promise in ("Type nothing private", "Google's free Gemini service", "made-up examples", "aged 18 and over"):
         assert promise in page
     for path in ("/docs", "/redoc", "/openapi.json"):
@@ -108,13 +108,14 @@ def test_the_page_shows_the_limits_without_waking_the_database(public: TestClien
         raise AssertionError("opening the page must not touch the database")
 
     public.app.dependency_overrides[main.get_service] = asleep
-    assert "Free demo: 1 questions a day and 5 a minute, shared by everyone." in public.get("/").text
+    limits = "Free demo for visitors in India: 1 questions a day and 5 a minute, shared by everyone."
+    assert limits in public.get("/").text
 
 
 def test_the_notice_is_only_there_when_gemini_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(main, "get_settings", lambda: Settings(models="offline"))
     page = TestClient(main.create_app()).get("/").text
-    assert '<aside id="gemini" hidden>' in page
+    assert "<body>" in page
     assert '<p id="limits" hidden>' in page
 
 

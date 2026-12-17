@@ -1,6 +1,7 @@
 """Settings from environment variables. Lambda gets them from the CDK stack; locally they come from your shell."""
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -40,7 +41,10 @@ GEMINI_MODEL_IDS = ("gemini-3.5-flash-lite", "gemini-embedding-2")
 
 @lru_cache
 def get_settings() -> Settings:
-    env = os.environ
+    return from_env(os.environ)
+
+
+def from_env(env: Mapping[str, str]) -> Settings:
     models = env.get("MODELS", Settings.models)
     chat, embedding = GEMINI_MODEL_IDS if models == "gemini" else (Settings.chat_model_id, Settings.embedding_model_id)
     return Settings(

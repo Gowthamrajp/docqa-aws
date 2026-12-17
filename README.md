@@ -5,6 +5,10 @@ slow, and a chatbot that guesses is worse than none. This service answers questi
 citations to the exact page and section, and says "the documents don't say" instead of guessing. It runs on AWS
 serverless services, deployed from code.
 
+**Try it: [gowthamrajp.github.io/docqa-aws](https://gowthamrajp.github.io/docqa-aws/)** (answers visitors in India)
+
+![An answer with the sentence it comes from, highlighted, and its document and page](docs/preview.png)
+
 **Status: a public demo answers on AWS since 17 Dec 2026.** Everything from a PDF to a checked answer works and is tested: two
 kinds of search, citations, guardrails, and an evaluation with RAGAS that can fail a build. In the demo, Google's free Gemini API
 writes the answers, for visitors in India, up to 200 questions a day ([how it's set up](#a-public-page-with-free-answers)). The
@@ -159,10 +163,11 @@ Textract, reranking, Cognito.
 | `db/migrations/` | The schema, applied by `scripts/migrate.py` |
 | `eval/` | The example documents, golden and everyday questions, attacks, RAGAS and the gate |
 | `tests/`, `e2e/` | pytest on a throwaway PostgreSQL with pgvector, and Playwright on the page |
-| `.github/` | The four workflows and the rules for the AI review |
+| `.github/` | The five workflows and the rules for the AI review |
 | `app/gemini.py`, `limits.py` | Google's free API in place of Bedrock, and the limits of the public demo |
 | `scripts/gemini_key.py`, `gemini_budget.py` | Saves the free Gemini key, and stops the pipeline before it uses up the day's questions |
 | `app/country.py`, `india-ipv4.txt` | Lets only visitors from India into the public demo. `scripts/india_ranges.py` renews the list |
+| `app/page.html`, `page.py`, `scripts/build_site.py` | The page where people ask, and the same page for GitHub Pages |
 | `scripts/fill_demo.py` | Puts the example documents into the database that the terminal points at |
 | `scripts/build_lambda.py` | Builds the Lambda package with Linux arm64 wheels; no Docker needed |
 | `scripts/aws_env.py`, `ask.py` | Point a terminal at the stack on AWS, and ask it a question with a signed request |
@@ -278,9 +283,13 @@ cd ..
 `deploy` prints the address as `DemoUrl`. The other lines copy the key from `.env` to AWS without showing it, and put the three
 made-up documents in. **Everything in this database can be asked about by everyone, so never add a private file to it.**
 
+**A short address to share.** `.github/workflows/pages.yml` puts the same page on GitHub Pages, where it opens at once and shows a
+preview when the link is shared. The comment at its top says how to turn it on. In your own copy, change `DEMO_SITE` in
+`infra/lib/public-demo.ts` and `ADDRESS` in `scripts/build_site.py`.
+
 Check three things:
 
-1. Ask the question that the page suggests. The first one can take half a minute, because the database was asleep.
+1. Ask one of the questions that the page suggests. The first one can take half a minute, because the database was asleep.
 2. `.venv\Scripts\python -m scripts.ask "How long is the waiting period?"` still works for you.
 3. The rest of the app stays closed. This must print 403:
 
