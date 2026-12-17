@@ -231,7 +231,7 @@ npx cdk deploy
 The first line points the terminal at AWS instead of the local database. Open a new terminal to go back to local.
 
 **On an account with AWS's Free plan**, the standard database is refused, and AWS may keep the account in one region. Sign in
-to it, set `$env:AWS_REGION` to `ap-southeast-2` (Sydney), and make the database with a script ([why](DECISIONS.md)):
+to it, set `$env:AWS_REGION` and `$env:AWS_DEFAULT_REGION` to `ap-southeast-2` (Sydney), and make the database with a script ([why](DECISIONS.md)):
 
 ```powershell
 .venv\Scripts\python -m scripts.express_db create
@@ -251,7 +251,7 @@ Then fill it and ask, as above. After `cdk destroy` with the same two settings, 
 plan setup above. From the repo's root folder, signed in to that account:
 
 ```powershell
-$env:AWS_REGION = "ap-southeast-2"
+$env:AWS_REGION = $env:AWS_DEFAULT_REGION = "ap-southeast-2"  # the AWS CLI reads the first, Python the second
 cd infra
 npx cdk deploy -c region=ap-southeast-2 -c database=express -c demo=public
 cd ..
