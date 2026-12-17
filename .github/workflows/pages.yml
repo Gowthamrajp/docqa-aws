@@ -1,0 +1,51 @@
+# The public demo's page at a short address: https://gowthamrajp.github.io/docqa-aws/
+# It is the app's own page (app/page.html), sending its questions to the demo on AWS. No key and no question passes through here.
+#
+# Off until the demo has an address. To turn it on:
+#   1. Deploy the demo (README). It lets this one site ask (DEMO_SITE in infra/lib/public-demo.ts).
+#   2. Settings > Pages > Source: GitHub Actions
+#   3. gh variable set DEMO_URL --body <DemoUrl from the deploy>, then Actions > Page > Run workflow
+name: Page
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/page.*"
+      - "docs/preview.png"
+      - "infra/lib/public-demo.ts" # the limits that the page shows
+      - "scripts/build_site.py"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: vars.DEMO_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write # GitHub Pages checks which workflow made the page
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m scripts.build_site # needs no packages
+        env:
+          DEMO_URL: ${{ vars.DEMO_URL }}
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
+        id: deploy

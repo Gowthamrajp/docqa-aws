@@ -11,7 +11,7 @@ import { CHAT_MODEL_ID, EMBEDDING_MODEL_ID, grantModels } from './bedrock';
 import { AppDatabase, Database } from './database';
 import { ExpressDatabase } from './express-database';
 import { Guardrail } from './guardrail';
-import { DEMO_ENVIRONMENT, DEMO_THROTTLE, PublicDemo } from './public-demo';
+import { DEMO_ENVIRONMENT, DEMO_SITE, DEMO_THROTTLE, PublicDemo } from './public-demo';
 import { pythonAppCode } from './python-asset';
 import { DocumentStore } from './storage';
 
@@ -102,6 +102,15 @@ export class DocqaStack extends cdk.Stack {
       apiName: `docqa-${stage}`,
       description: 'Document Q&A API',
       createDefaultStage: false, // the stage below adds throttling and access logs
+      ...(publicDemo && {
+        corsPreflight: {
+          allowOrigins: [DEMO_SITE],
+          allowMethods: [apigwv2.CorsHttpMethod.POST],
+          allowHeaders: ['content-type'],
+          exposeHeaders: ['retry-after'], // the page waits that long while the database wakes up
+          maxAge: cdk.Duration.days(1),
+        },
+      }),
     });
     const integration = new HttpLambdaIntegration('ApiIntegration', fn);
     const open = api.addRoutes({ path: '/health', methods: [apigwv2.HttpMethod.GET], integration });

@@ -4,7 +4,6 @@ import logging
 import math
 import time
 from functools import lru_cache
-from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -17,6 +16,7 @@ from app.country import in_india
 from app.db import DatabaseStarting
 from app.documents import Search, Strategy
 from app.limits import TooManyQuestions, answer_by, count_question
+from app.page import render
 from app.settings import get_settings
 
 if TYPE_CHECKING:
@@ -47,8 +47,8 @@ class Health(BaseModel):
 
 class AskRequest(BaseModel):
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=1000, pattern=NO_NUL)]
-    strategy: Strategy = "fixed"
-    search: Search = "vector"
+    strategy: Strategy = "section"  # the page leaves these three alone, and eval/run.py compares them
+    search: Search = "hybrid"
     k: int = Field(default=5, ge=1, le=20, description="How many chunks the model gets to read")
 
 
@@ -118,14 +118,7 @@ def create_app() -> FastAPI:
 
     # On AWS /ask takes only signed requests, which a plain page can't make. Only the public demo leaves it open.
     if settings.stage == "local" or settings.public_page:
-        html = Path(__file__).with_name("page.html").read_text(encoding="utf-8")
-        if settings.models == "gemini":  # then what is typed goes to Google, so the page has to say it
-            html = html.replace('<aside id="gemini" hidden>', '<aside id="gemini">')
-        if settings.questions_a_day:  # only the limits: reading today's count would wake the database for every visitor
-            limits = f"{settings.questions_a_day} questions a day and {settings.questions_a_minute} a minute"
-            html = html.replace(
-                '<p id="limits" hidden><span>', f'<p id="limits"><span>Free demo: {limits}, shared by everyone.'
-            )
+        html = render(settings)
 
         @app.get("/", include_in_schema=False)
         def page() -> HTMLResponse:

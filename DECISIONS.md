@@ -481,3 +481,22 @@ them (40 questions, and 4 texts for each of the 30 answers that the judge compar
 - **Never in a scored run:** there, the app stops and says "not scored". Otherwise the table would name a search that didn't run.
 - **So that it happens less:** the search check keeps the vectors of its 54 questions, and the judge keeps the ones it has seen.
 - **Cost:** in three short documents, five long chunks are a large part of everything. On long documents words alone will do worse.
+
+### 39. One box to ask in, at an address that can be shared (17 Dec 2026)
+
+The page had two menus, for the kind of search and the kind of chunk. Visitors don't know what a chunk is, and the measurements
+already say which setup to use. The address was also one that nobody can remember, and a shared link showed no preview: the demo
+answers only India, and the machines that make previews are elsewhere.
+
+- **The menus are gone.** `/ask` now uses section chunks and hybrid search unless it is told otherwise. Requests can still choose,
+  because `eval/run.py` has to compare the setups.
+- **Options for the address:** a domain of its own (costs money every year, and AWS needs a certificate for it); a link shortener
+  (one more company that can fail or show ads); a page on GitHub Pages that forwards to AWS; or the page itself on GitHub Pages.
+- **Choice:** the page itself, at `gowthamrajp.github.io/docqa-aws`. It opens at once, because no Lambda has to start, the address
+  stays short when someone copies it, and shared links show a title and a picture.
+- **The look:** drawn with Google's Stitch and rebuilt by hand in plain HTML, with the fonts that a device already has, so it loads
+  nothing from anywhere else. Highlighter yellow marks quoted evidence and nothing else.
+- **How it stays one page:** `scripts/build_site.py` makes it from the app's own `page.html` and reads the limits from
+  `infra/lib/public-demo.ts`. The API lets exactly one other site ask (CORS), and the country check stays where it was.
+- **Cost:** GitHub Pages can't send the header that keeps other sites from showing the page in a frame. There is no sign-in and
+  nothing to click by mistake, so that is acceptable here. The page now opens outside India too, and says there that it won't answer.

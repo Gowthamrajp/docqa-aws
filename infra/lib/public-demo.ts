@@ -12,6 +12,9 @@ export const DEMO_ENVIRONMENT = {
   ANSWER_SECONDS: '22', // a last attempt can run 5 seconds over, and the Lambda is stopped at 29
 };
 
+/** The same page on GitHub Pages, at a short address (scripts/build_site.py). Browsers let no other site ask from its own pages. */
+export const DEMO_SITE = 'https://gowthamrajp.github.io';
+
 /** Requests a second for the whole demo, page views included. API Gateway turns the rest away before they cost anything. */
 export const DEMO_THROTTLE = { rateLimit: 5, burstLimit: 10 };
 

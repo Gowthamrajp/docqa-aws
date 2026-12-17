@@ -402,6 +402,18 @@ describe('the public demo', () => {
     template.resourceCountIs('AWS::Lambda::Url', 0); // no second door to the function
   });
 
+  test('lets one other site ask from its page, and only the demo does', () => {
+    expect(only('AWS::ApiGatewayV2::Api').CorsConfiguration).toEqual({
+      AllowOrigins: ['https://gowthamrajp.github.io'],
+      AllowMethods: ['POST'],
+      AllowHeaders: ['content-type'],
+      ExposeHeaders: ['retry-after'],
+      MaxAge: 86400,
+    });
+    const normal = Template.fromStack(configureApp(newApp({ region: 'ap-southeast-2', database: 'express' })));
+    normal.hasResourceProperties('AWS::ApiGatewayV2::Api', { CorsConfiguration: Match.absent() });
+  });
+
   test('turns a flood away before it reaches the Lambda, and keeps no addresses of visitors', () => {
     const stage = only('AWS::ApiGatewayV2::Stage');
     expect(stage.DefaultRouteSettings).toMatchObject({ ThrottlingRateLimit: 5, ThrottlingBurstLimit: 10 });
