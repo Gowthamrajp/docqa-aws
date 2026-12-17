@@ -5,11 +5,12 @@ slow, and a chatbot that guesses is worse than none. This service answers questi
 citations to the exact page and section, and says "the documents don't say" instead of guessing. It runs on AWS
 serverless services, deployed from code.
 
-**Status: in progress.** Everything from a PDF to a checked answer works on one machine and is tested: two kinds of search,
-citations, guardrails, and an evaluation with RAGAS that can fail a build. On 16 Dec 2026 the AWS side was deployed for the first
-time with CDK: the API, the Aurora database and the Bedrock guardrail work. `/ask` doesn't answer there yet, because AWS hasn't
-opened Bedrock's models for the account. **The first scores come from Gemini, on a PC** ([below](#how-its-measured)), not from the
-version on AWS. Next: the scored run on Bedrock, harder questions, then automatic ingestion.
+**Status: a public demo answers on AWS since 17 Dec 2026.** Everything from a PDF to a checked answer works and is tested: two
+kinds of search, citations, guardrails, and an evaluation with RAGAS that can fail a build. In the demo, Google's free Gemini API
+writes the answers, for visitors in India, up to 200 questions a day ([how it's set up](#a-public-page-with-free-answers)). The
+same code supports Claude on Amazon Bedrock, but AWS hasn't opened Bedrock's models for the account yet. So **all scores so far
+come from Gemini, measured on a PC** ([below](#how-its-measured)). Next: the scored run on Bedrock, harder questions, then automatic
+ingestion.
 
 ## See it in two minutes
 
