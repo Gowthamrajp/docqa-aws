@@ -34,6 +34,9 @@ class WordCountEmbeddings:
     def embed(self, texts: list[str]) -> list[Embedded]:
         return [self._one(t) for t in texts]
 
+    def embed_query(self, text: str) -> list[float]:
+        return self._one(text).vector
+
     def _one(self, text: str) -> Embedded:
         vector = [0.0] * DIMENSIONS
         for word, n in Counter(words(text)).items():

@@ -359,3 +359,23 @@ the Free plan allows only an "express" one, and CloudFormation has no setting fo
   that day). It has a public address, which accepts only short-lived IAM tokens over TLS, where the standard cluster has no way in
   at all. Nothing rotates the app's password. For these reasons `prod` refuses it. The plan also blocks Textract, so reading
   scanned pages can't be built there, and GitHub still deploys only to Mumbai.
+
+### 33. Gemini's free API as a way around a blocked account (16 Dec 2026)
+
+Both AWS accounts refuse every Bedrock model until AWS Support lifts a block, and nobody can say when. The offline stand-ins show
+that the parts fit together, but they can't show a real answer.
+
+- **Options:** wait; a small model on this PC; Groq, whose limits page lists no embedding model; GitHub Models, closed since July
+  2026; Gemini.
+- **Choice:** Gemini, for a PC only. `MODELS=gemini` swaps the chat model, the embeddings and the judge. The flow, the prompt, the
+  quote check and the guardrails stay the same.
+- **Why:** it has both kinds of model this needs, for free and without a card. And it tests a claim: the model sits behind one
+  interface, so another provider should be one new file. It was, plus three small changes: how a provider says it stopped a reply,
+  what it does at its limit, and that some embedding models want to know whether a text is a question.
+- **Cost:** Google may use what the free API receives, so it only gets example and public documents. 15 questions a minute, 500 a day.
+  The vectors can't be mixed with Titan's, so documents have to be read in again for each provider.
+- **Not a replacement:** scores from Gemini say nothing about Claude. The gate for a deploy still needs a run on Bedrock.
+- **First runs, 16 and 17 Dec 2026:** the first one died after 25 minutes, when Google dropped a connection halfway. Google's client
+  only asks again when a connection can't open, so `Reconnecting` makes both cases look alike to it. Calls also hung for a full
+  minute, so the limit is now 20 seconds. A long run shows how far it is. The scores are in the README, and their main lesson is
+  that the 40 questions are too easy.

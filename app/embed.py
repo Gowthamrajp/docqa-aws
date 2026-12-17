@@ -26,6 +26,10 @@ class Embedded:
 class Embedder(Protocol):
     def embed(self, texts: list[str]) -> list[Embedded]: ...
 
+    def embed_query(self, text: str) -> list[float]:
+        """Titan treats a question like any other text. Some models want to know that it is one."""
+        ...
+
 
 class TitanEmbeddings(Embeddings):
     def __init__(self, client: Any, model_id: str, dimensions: int = DIMENSIONS):

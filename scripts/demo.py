@@ -1,9 +1,10 @@
 """Everything on this machine with one command: database, three example documents, and the page to ask them.
 
 python -m scripts.demo               then open http://127.0.0.1:8000
+MODELS=gemini python -m scripts.demo     the same with Google's free API (needs a key, see app/gemini.py)
 MODELS=bedrock python -m scripts.demo    the same with the real models (needs an AWS sign-in, costs a little)
 
-Without MODELS=bedrock the "model" only picks the sentence that shares the most words with the question.
+Without MODELS the "model" only picks the sentence that shares the most words with the question.
 """
 
 import os

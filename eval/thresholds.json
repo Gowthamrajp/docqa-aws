@@ -8,5 +8,6 @@
     "normal_questions_allowed": 1.0,
     "normal_lines_kept": 0.9
   },
-  "bedrock": {}
+  "bedrock": {},
+  "gemini": {}
 }
